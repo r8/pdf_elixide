@@ -203,6 +203,7 @@ defmodule PdfElixide.MixProject do
         PdfElixide.Form.Field.Choice,
         PdfElixide.Form.Field.Choice.Flags,
         PdfElixide.Form.Field.Unknown,
+        PdfElixide.Form.Field.Widget,
         PdfElixide.RedactionReport,
         PdfElixide.SanitizeReport
       ],

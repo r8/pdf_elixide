@@ -139,7 +139,7 @@ needs to render or validate it. Which keys a struct has depends on its type:
 
 | Key | Text | Button | Choice | Unknown |
 |---|:-:|:-:|:-:|:-:|
-| `:tooltip`, `:rect`, `:default_value` | ✓ | ✓ | ✓ | ✓ |
+| `:tooltip`, `:rect`, `:default_value`, `:widgets` | ✓ | ✓ | ✓ | ✓ |
 | `:max_length` | ✓ | | | |
 | `:alignment` | ✓ | | ✓ | |
 | `:options` | | | ✓ | |
@@ -155,6 +155,8 @@ value the PDF specification does not define.
 widget are often one dictionary, and then `:rect` is that widget's rectangle. A
 field whose widgets are separate objects — a radio group, or any field appearing
 on more than one page — reports `nil`, as does a field with no widget.
+Use `:widgets` for each widget's page and box; see
+[Where a field is on the page](#where-a-field-is-on-the-page).
 
 `:tooltip` reports `nil` both for absent text and text that could not be
 decoded.
@@ -163,6 +165,38 @@ decoded.
 widgets, in widget order. `[]` means no states were found, including for a field
 with no widget. [Check boxes and radio groups](#check-boxes-and-radio-groups)
 below shows how to use it.
+
+### Where a field is on the page
+
+`:widgets` contains one `PdfElixide.Form.Field.Widget` per box, in PDF order,
+including boxes on different pages. A field with no widgets reports `[]`.
+
+```elixir
+for field <- Form.fields!(doc), widget <- field.widgets do
+  {field.name, widget.page, widget.rect, widget.on_states}
+end
+```
+
+`:page` is zero-based. `:rect` uses the same coordinates as the field's own
+box, or is `nil` when absent; see [Page geometry](page-geometry.md).
+
+For buttons, `:on_states` lists the widget's non-`Off` appearance states,
+letting you distinguish boxes such as `["Yes"]` and `["No"]`. Other field
+types report `[]`.
+
+`:page` is `nil` when the widget's page is unknown:
+
+  * No page lists the widget among its annotations, even if the widget names
+    a page itself.
+  * The widget is written *inline* rather than as an indirect reference, in
+    the field or on the page. Its `:rect` is still reported.
+  * Its page cannot be read, for example before authentication on some
+    encrypted documents.
+
+A widget listed by more than one page reports the first.
+
+On an editor, `:page` reflects the current page order after moves and
+deletions. A widget whose page was deleted reports `nil`.
 
 ### What a nested field inherits
 
@@ -188,9 +222,10 @@ differ. This library reports a parent's `/Opt` for a nested field that declares
 none, while a strict reader may report no options. Only a field's own `/Opt` is
 portable across viewers.
 
-`:value`, `:default_value` and `:on_states` are not inherited this way. The
-first two come from the field's own dictionary; `:on_states` comes from its
-widgets. A viewer may still inherit a parent's default when resetting the form.
+`:value`, `:default_value`, `:on_states` and `:widgets` are not inherited this
+way. The first two come from the field's own dictionary; the other two come
+from its widgets. A viewer may still inherit a parent's default when resetting
+the form.
 Read a named parent directly to reach its value; a grouping level with neither
 a name nor a type is not reported and its value cannot be reached.
 

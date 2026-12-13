@@ -1,7 +1,4 @@
-// Validates an AcroForm field tree and resolves the inheritable attributes
-// upstream reads off a field's own dictionary — `/FT`, `/Ff`, `/V`, `/MaxLen`
-// and `/Q` — before extraction, plus `/Opt` and the `/AP` `/N` state names,
-// which it never reads.
+// Validates AcroForm trees and resolves inherited attributes, options and widgets.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -89,6 +86,14 @@ enum Owner {
     Inline(usize),
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Widget {
+    // Source-page index, not the editor's current page position.
+    pub page: Option<usize>,
+    pub rect: Option<[f64; 4]>,
+    pub on_states: Vec<String>,
+}
+
 // Keep the walk BEAM-independent; build reason atoms only at its boundary.
 #[derive(Debug, PartialEq)]
 enum Refused {
@@ -125,6 +130,7 @@ pub struct Resolved {
     option_lists: Vec<Vec<ChoiceOptionNif>>,
     field_types: Vec<FieldType>,
     on_states: HashMap<Owner, Vec<String>>,
+    widgets: HashMap<Owner, Vec<Widget>>,
     // The visit that upstream's first row of each inline name pairs with.
     inline_owners: HashMap<String, usize>,
 }
@@ -154,14 +160,24 @@ impl Resolved {
         })
     }
 
-    pub fn on_states(&self, name: &str) -> &[String] {
-        let owner = match (self.attrs.get(name), self.inline_owners.get(name)) {
-            (Some((obj_ref, _)), _) => Owner::Ref(*obj_ref),
-            (None, Some(id)) => Owner::Inline(*id),
-            (None, None) => return &[],
-        };
+    fn owner(&self, name: &str) -> Option<Owner> {
+        match (self.attrs.get(name), self.inline_owners.get(name)) {
+            (Some((obj_ref, _)), _) => Some(Owner::Ref(*obj_ref)),
+            (None, Some(id)) => Some(Owner::Inline(*id)),
+            (None, None) => None,
+        }
+    }
 
-        self.on_states.get(&owner).map_or(&[], Vec::as_slice)
+    pub fn on_states(&self, name: &str) -> &[String] {
+        self.owner(name)
+            .and_then(|owner| self.on_states.get(&owner))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn widgets(&self, name: &str) -> &[Widget] {
+        self.owner(name)
+            .and_then(|owner| self.widgets.get(&owner))
+            .map_or(&[], Vec::as_slice)
     }
 }
 
@@ -201,6 +217,7 @@ fn resolved_of(fields: &[FormField], walked: Walked) -> Resolved {
         option_lists: walked.option_lists,
         field_types: walked.field_types,
         on_states: walked.on_states,
+        widgets: walked.widgets,
         ..Resolved::default()
     };
     let mut inline_slots: HashMap<String, VecDeque<usize>> = HashMap::new();
@@ -382,6 +399,8 @@ struct Walked {
     field_types: Vec<FieldType>,
     // Non-`Off` `/AP` `/N` names, owned by the nearest reported field.
     on_states: HashMap<Owner, Vec<String>>,
+    // In `/Kids` order, owned the way `on_states` is.
+    widgets: HashMap<Owner, Vec<Widget>>,
     // Inline rows in upstream's kids-first order, paired with their visits.
     inline_order: Vec<(String, usize)>,
 }
@@ -400,6 +419,12 @@ fn walk(doc: &PdfDocument, strictness: Strictness) -> Result<Walked, Refused> {
         option_ids: HashMap::new(),
         field_type_ids: HashMap::new(),
         state_seen: HashSet::new(),
+        widget_seen: HashSet::new(),
+        // The signature listing reads no widget, so the strict walk skips it.
+        widget_pages: match strictness {
+            Strictness::Tolerant => widget_pages(doc),
+            Strictness::Strict => HashMap::new(),
+        },
         visits: 0,
     };
 
@@ -452,6 +477,60 @@ fn resolve(doc: &PdfDocument, obj: &Object) -> Option<Object> {
     doc.resolve_object(obj).ok()
 }
 
+// First `/Annots` membership wins; unreadable pages leave positions unknown.
+fn widget_pages(doc: &PdfDocument) -> HashMap<ObjectRef, usize> {
+    let mut pages = HashMap::new();
+
+    for index in 0..doc.page_count().unwrap_or_default() {
+        let Ok(page) = doc.get_page(index) else {
+            continue;
+        };
+        let Some(annots) = page
+            .as_dict()
+            .and_then(|dict| dict.get("Annots"))
+            .and_then(|raw| resolve(doc, raw))
+        else {
+            continue;
+        };
+        let Some(annots) = annots.as_array() else {
+            continue;
+        };
+
+        for annot_ref in annots.iter().filter_map(Object::as_reference) {
+            pages.entry(annot_ref).or_insert(index);
+        }
+    }
+
+    pages
+}
+
+// Reads `/Rect` exactly as the field's own box is read, so a merged field and
+// its widget cannot report different boxes.
+fn rect_of(doc: &PdfDocument, dict: &HashMap<String, Object>) -> Option<[f64; 4]> {
+    let rect = dict.get("Rect").and_then(|raw| resolve(doc, raw))?;
+    let corners = rect.as_array()?;
+
+    if corners.len() != 4 {
+        return None;
+    }
+
+    let mut out = [0.0; 4];
+
+    for (slot, corner) in out.iter_mut().zip(corners) {
+        *slot = match corner {
+            Object::Integer(i) => *i as f64,
+            Object::Real(f) => *f,
+            _ => return None,
+        };
+    }
+
+    Some(out)
+}
+
+fn is_widget(dict: &HashMap<String, Object>) -> bool {
+    dict.contains_key("Rect") || dict.get("Subtype").and_then(Object::as_name) == Some("Widget")
+}
+
 // The ancestors' verdict, which a node declaring neither attribute adopts.
 // §12.7.3.1 inherits each attribute whole, so `/Ff` is carried down as one
 // value rather than merged bit by bit.
@@ -496,6 +575,9 @@ struct Walker<'a> {
     // Membership for `Walked::on_states`, which keeps `/Kids` order in a `Vec`;
     // a `contains` there would make one large radio group quadratic.
     state_seen: HashSet<(Owner, String)>,
+    // A widget reached again by another DAG path is still one widget.
+    widget_seen: HashSet<(Owner, ObjectRef)>,
+    widget_pages: HashMap<ObjectRef, usize>,
     // Counts node visits, which is the identity an inline node has.
     visits: usize,
 }
@@ -609,6 +691,16 @@ impl Walker<'_> {
         names.sort_unstable();
 
         names
+    }
+
+    fn record_widget(&mut self, owner: Owner, obj_ref: Option<ObjectRef>, widget: Widget) {
+        if let Some(obj_ref) = obj_ref {
+            if !self.widget_seen.insert((owner, obj_ref)) {
+                return;
+            }
+        }
+
+        self.walked.widgets.entry(owner).or_default().push(widget);
     }
 
     fn record_on_states(&mut self, owner: Owner, names: Vec<String>) {
@@ -766,6 +858,17 @@ impl Walker<'_> {
         if self.strictness == Strictness::Tolerant {
             if let Some(owner) = owner {
                 let names = self.appearance_states(dict);
+
+                if is_widget(dict) {
+                    let widget = Widget {
+                        page: obj_ref.and_then(|r| self.widget_pages.get(&r).copied()),
+                        rect: rect_of(self.doc, dict),
+                        on_states: names.clone(),
+                    };
+
+                    self.record_widget(owner, obj_ref, widget);
+                }
+
                 self.record_on_states(owner, names);
             }
         }
@@ -1239,6 +1342,8 @@ mod tests {
                 option_ids: HashMap::new(),
                 field_type_ids: HashMap::new(),
                 state_seen: HashSet::new(),
+                widget_seen: HashSet::new(),
+                widget_pages: HashMap::new(),
                 visits: 0,
             };
 

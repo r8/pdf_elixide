@@ -19,7 +19,7 @@ use crate::{
     error::{tagged_err, to_nif_err},
     form::{
         editor_form_field_to_nif, export_bytes, export_form_field, fillable, is_exportable,
-        set_value_from_nif, FieldNif, FieldValueNif, FormDataFormatNif,
+        set_value_from_nif, widgets_nif, FieldNif, FieldValueNif, FormDataFormatNif,
     },
     form_tree::Resolved,
     fs_path::path_arg,
@@ -165,6 +165,7 @@ fn editor_form_fields(resource: ResourceArc<EditorResource>) -> NifResult<Vec<Fi
     resource.editor.with_lock(|editor| {
         // By name, because a `FormFieldWrapper` carries no `object_ref`. The
         // document path resolves the same names, so the two sources agree.
+        let current = editor.current_pages();
         let (resolved, upstream) = editor.resolved_fields()?;
         let fields = upstream.get_form_fields().map_err(to_nif_err)?;
 
@@ -174,8 +175,11 @@ fn editor_form_fields(resource: ResourceArc<EditorResource>) -> NifResult<Vec<Fi
             .filter_map(|field| {
                 let attrs = resolved.attrs(field.name());
                 let on_states = resolved.on_states(field.name());
+                let widgets = widgets_nif(resolved.widgets(field.name()), |source| {
+                    current.get(&source).copied()
+                });
 
-                editor_form_field_to_nif(field, attrs, on_states)
+                editor_form_field_to_nif(field, attrs, on_states, widgets)
             })
             .collect())
     })

@@ -19,6 +19,8 @@ defmodule PdfElixide.Document.Annotation do
     * `:field_type`, `:field_name`, `:field_value`, `:default_value`,
       `:field_flags`, `:options`, `:appearance_state` — `:widget` (form field)
       annotations. For richer form-field access see `PdfElixide.Form`.
+      `:field_name` is partial or `nil` for a separate widget; use a form
+      field's `:widgets` for positions under its full name.
 
   `:color` and `:interior_color` are decoded from the raw `/C` and `/IC`
   component arrays into a `PdfElixide.Color` struct (see `t:color/0`).

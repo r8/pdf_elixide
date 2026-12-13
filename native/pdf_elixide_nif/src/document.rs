@@ -22,7 +22,10 @@ use crate::{
         WordsOptionsNif,
     },
     fonts::{font_to_nif, page_font_set, FontNif},
-    form::{document_form_field_to_nif, export_bytes, is_exportable, FieldNif, FormDataFormatNif},
+    form::{
+        document_form_field_to_nif, export_bytes, is_exportable, widgets_nif, FieldNif,
+        FormDataFormatNif,
+    },
     form_tree,
     fs_path::path_arg,
     geometry::{rect_from_f32_corners, RectNif},
@@ -1257,8 +1260,9 @@ fn document_form_fields(resource: ResourceArc<DocumentResource>) -> NifResult<Ve
             .filter_map(|field| {
                 let attrs = resolved.attrs(&field.full_name);
                 let on_states = resolved.on_states(&field.full_name);
+                let widgets = widgets_nif(resolved.widgets(&field.full_name), Some);
 
-                document_form_field_to_nif(field, attrs, on_states)
+                document_form_field_to_nif(field, attrs, on_states, widgets)
             })
             .collect())
     })

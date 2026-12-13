@@ -16,7 +16,7 @@ defmodule PdfElixide.Form.Field.Unknown do
   alias PdfElixide.Form.Field
   alias PdfElixide.Geometry.Rect
 
-  @enforce_keys [:name, :raw_type, :value, :default_value, :flags, :tooltip, :rect]
+  @enforce_keys [:name, :raw_type, :value, :default_value, :flags, :tooltip, :rect, :widgets]
 
   defstruct @enforce_keys
 
@@ -37,6 +37,7 @@ defmodule PdfElixide.Form.Field.Unknown do
           default_value: Field.value(),
           flags: PdfElixide.Form.Field.Flags.t(),
           tooltip: String.t() | nil,
-          rect: Rect.t() | nil
+          rect: Rect.t() | nil,
+          widgets: [Field.Widget.t()]
         }
 end

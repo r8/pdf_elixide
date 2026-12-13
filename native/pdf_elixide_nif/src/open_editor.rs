@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ops::{Deref, DerefMut, Range},
     path::Path,
     sync::OnceLock,
@@ -419,6 +419,17 @@ impl OpenEditor {
     // upstream keys its destructive redaction set by.
     pub(crate) fn source_pages(&self) -> Vec<usize> {
         self.pages.iter().map(|page| page.source).collect()
+    }
+
+    // Where each source page now sits; a deleted page has no entry.
+    pub(crate) fn current_pages(&self) -> HashMap<usize, usize> {
+        let mut current = HashMap::new();
+
+        for (index, page) in self.pages.iter().enumerate() {
+            current.entry(page.source).or_insert(index);
+        }
+
+        current
     }
 
     pub(crate) fn source_page(&self, page_index: usize) -> Result<usize, OutOfRange> {

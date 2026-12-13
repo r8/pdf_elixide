@@ -22,6 +22,7 @@ defmodule PdfElixide.FormTest do
   @flags_pdf Path.join(@fixtures, "form_flags.pdf")
   @metadata_pdf Path.join(@fixtures, "form_metadata.pdf")
   @on_states_pdf Path.join(@fixtures, "form_on_states.pdf")
+  @widgets_pdf Path.join(@fixtures, "form_widgets.pdf")
   @no_form_pdf Path.join(@fixtures, "sample.pdf")
   @flatten_pdf Path.join(@fixtures, "flatten.pdf")
 
@@ -587,6 +588,116 @@ defmodule PdfElixide.FormTest do
       # `radio` declares `/AS /Choice1` and no appearance dictionary: the
       # current state is not a declared one.
       assert %Field.Button{value: "Choice1", on_states: []} = Form.field!(doc, "radio")
+    end
+  end
+
+  describe "a field's widgets" do
+    defp placements(source, name) do
+      for %Field.Widget{page: page, on_states: states} <- Form.field!(source, name).widgets,
+          do: {page, states}
+    end
+
+    test "a document and an editor report every field identically" do
+      doc = Document.open!(@widgets_pdf)
+      editor = Editor.open!(@widgets_pdf)
+
+      assert Form.fields!(doc) == Form.fields!(editor)
+    end
+
+    test "a field merged with its widget reports that one widget" do
+      doc = Document.open!(@widgets_pdf)
+
+      assert %Field.Text{rect: rect, widgets: [widget]} = Form.field!(doc, "second")
+      assert %Rect{x: 72.0, y: 600.0, width: 200.0, height: 20.0} = rect
+      assert widget == %Field.Widget{page: 1, rect: rect, on_states: []}
+    end
+
+    test "widgets kept as separate kids are reported in order, each on its own page" do
+      doc = Document.open!(@widgets_pdf)
+
+      assert %Field.Button{rect: nil, on_states: ["Yes", "No"], widgets: [yes, no]} =
+               Form.field!(doc, "pair")
+
+      assert %Field.Widget{page: 0, on_states: ["Yes"]} = yes
+      assert %Rect{x: 72.0, y: 650.0, width: 12.0, height: 12.0} = yes.rect
+
+      assert %Field.Widget{page: 2, on_states: ["No"]} = no
+      assert %Rect{x: 100.0, y: 500.0, width: 12.0, height: 12.0} = no.rect
+    end
+
+    test "a widget listed by two pages is on the first" do
+      doc = Document.open!(@widgets_pdf)
+
+      # The fixture lists `merged` in the `/Annots` of pages 0 and 2.
+      assert placements(doc, "merged") == [{0, []}]
+    end
+
+    test "a widget no page lists has no page, whatever its /P says" do
+      doc = Document.open!(@widgets_pdf)
+
+      # `orphan` carries `/P` naming page 1 and sits in no `/Annots`.
+      assert %Field.Text{rect: rect, widgets: [widget]} = Form.field!(doc, "orphan")
+      assert widget == %Field.Widget{page: nil, rect: rect, on_states: []}
+      refute is_nil(rect)
+    end
+
+    test "a widget written inline has its box and no page" do
+      doc = Document.open!(@widgets_pdf)
+
+      # The same dictionary is written inline in page 0's `/Annots` too, which
+      # nothing can match to the field.
+      assert %Field.Text{widgets: [%Field.Widget{page: nil, rect: rect, on_states: []}]} =
+               Form.field!(doc, "inline")
+
+      assert %Rect{x: 300.0, y: 700.0, width: 100.0, height: 20.0} = rect
+    end
+
+    test "only a button's widget reports appearance states" do
+      doc = Document.open!(@widgets_pdf)
+
+      # `stated` is a text field whose `/AP` `/N` is a dictionary of states.
+      assert %Field.Text{widgets: [%Field.Widget{page: 1, on_states: []}]} =
+               Form.field!(doc, "stated")
+    end
+
+    test "a field drawn nowhere has no widgets" do
+      doc = Document.open!(@widgets_pdf)
+
+      assert %Field.Text{rect: nil, widgets: []} = Form.field!(doc, "bare")
+    end
+
+    test "a field with no widget annotation still reports none" do
+      doc = Document.open!(@form_pdf)
+
+      assert Enum.all?(Form.fields!(doc), &(&1.widgets == []))
+    end
+
+    test "an editor reports where a moved page is now" do
+      editor = Editor.open!(@widgets_pdf)
+
+      Editor.move_page!(editor, 0, 2)
+
+      assert placements(editor, "pair") == [{2, ["Yes"]}, {1, ["No"]}]
+      assert placements(editor, "second") == [{0, []}]
+    end
+
+    test "an editor reports no page for a widget whose page was deleted" do
+      editor = Editor.open!(@widgets_pdf)
+
+      Editor.delete_page!(editor, 0)
+
+      assert placements(editor, "pair") == [{nil, ["Yes"]}, {1, ["No"]}]
+      assert placements(editor, "second") == [{0, []}]
+      assert placements(editor, "merged") == [{nil, []}]
+    end
+
+    test "an editor still reports each widget's page after a merge" do
+      editor = Editor.open!(@widgets_pdf)
+
+      Editor.move_page!(editor, 0, 2)
+      Editor.merge!(editor, Path.join(@fixtures, "fonts.pdf"))
+
+      assert placements(editor, "pair") == [{2, ["Yes"]}, {1, ["No"]}]
     end
   end
 

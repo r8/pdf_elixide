@@ -19,8 +19,10 @@ defmodule PdfElixide.Form.Field do
   `PdfElixide.Editor` — `:value`, a plain term (`t:value/0`) — `:default_value`,
   the reset value the field itself declares, in the same shapes — `:flags`, the
   decoded `/Ff` bits its type can carry — `:tooltip`, the text a viewer shows on
-  hover — and `:rect`, the box the field occupies, which is `nil` for a field
-  whose widgets are separate objects.
+  hover — `:rect`, the box the field occupies, which is `nil` for a field
+  whose widgets are separate objects — and `:widgets`, one
+  `PdfElixide.Form.Field.Widget` per place the field is drawn, each with its
+  page and its own box.
 
   Beyond those, `Text` carries `:max_length` and `:alignment`, `Button`
   `:on_states`, and `Choice` `:alignment` and `:options`.

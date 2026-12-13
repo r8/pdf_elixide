@@ -10,7 +10,7 @@ use rustler::{NifResult, NifStruct, NifUnitEnum, NifUntaggedEnum};
 
 use crate::{
     error::to_nif_err,
-    form_tree::{ChoiceOptionNif, Resolved, ResolvedAttrs},
+    form_tree::{ChoiceOptionNif, Resolved, ResolvedAttrs, Widget},
     geometry::{rect_from_corners, RectNif},
 };
 
@@ -48,12 +48,10 @@ fn alignment_nif(quadding: Option<u32>) -> Option<AlignmentNif> {
     }
 }
 
-// The `/TU`, `/Rect`, `/DV`, `/MaxLen` and `/Q` entries upstream parses onto
-// `FormField`. Both paths build it from that one struct — the editor reaches it
-// through `FormFieldWrapper::original()` — so a field read from a document and
-// the same field read from an editor cannot disagree about them.
+// Shared document/editor metadata; callers supply widgets from the field walk.
 #[derive(Debug, Default)]
 struct FieldMeta {
+    widgets: Vec<WidgetNif>,
     tooltip: Option<String>,
     rect: Option<RectNif>,
     default_value: Option<FieldValueNif>,
@@ -64,6 +62,7 @@ struct FieldMeta {
 impl From<&FormField> for FieldMeta {
     fn from(field: &FormField) -> Self {
         FieldMeta {
+            widgets: Vec::new(),
             tooltip: field.tooltip.clone(),
             // Converted here rather than through `FormFieldWrapper::bounds()`,
             // which hands this corner array to a width/height constructor and
@@ -79,6 +78,28 @@ impl From<&FormField> for FieldMeta {
             alignment: alignment_nif(field.alignment),
         }
     }
+}
+
+#[derive(NifStruct, Debug, PartialEq)]
+#[module = "PdfElixide.Form.Field.Widget"]
+pub struct WidgetNif {
+    page: Option<usize>,
+    rect: Option<RectNif>,
+    on_states: Vec<String>,
+}
+
+// Translate cached source-page indices to the caller's current page order.
+pub fn widgets_nif(widgets: &[Widget], page_of: impl Fn(usize) -> Option<usize>) -> Vec<WidgetNif> {
+    widgets
+        .iter()
+        .map(|widget| WidgetNif {
+            page: widget.page.and_then(&page_of),
+            rect: widget
+                .rect
+                .map(|[x1, y1, x2, y2]| rect_from_corners(x1, y1, x2, y2)),
+            on_states: widget.on_states.clone(),
+        })
+        .collect()
 }
 
 // The `/Ff` bits ISO 32000-1 Table 221 gives every field, whatever its `/FT`.
@@ -168,6 +189,7 @@ pub struct TextFieldNif {
     rect: Option<RectNif>,
     max_length: Option<u32>,
     alignment: Option<AlignmentNif>,
+    widgets: Vec<WidgetNif>,
 }
 
 #[derive(NifStruct, Debug)]
@@ -181,6 +203,7 @@ pub struct ButtonFieldNif {
     tooltip: Option<String>,
     rect: Option<RectNif>,
     on_states: Vec<String>,
+    widgets: Vec<WidgetNif>,
 }
 
 #[derive(NifStruct, Debug)]
@@ -195,6 +218,7 @@ pub struct ChoiceFieldNif {
     rect: Option<RectNif>,
     alignment: Option<AlignmentNif>,
     options: Option<Vec<ChoiceOptionNif>>,
+    widgets: Vec<WidgetNif>,
 }
 
 #[derive(NifStruct, Debug)]
@@ -207,6 +231,7 @@ pub struct UnknownFieldNif {
     flags: CommonFlagsNif,
     tooltip: Option<String>,
     rect: Option<RectNif>,
+    widgets: Vec<WidgetNif>,
 }
 
 // An absent `/Ff` is the spec's own default of every bit clear, not a missing
@@ -352,6 +377,7 @@ fn field_nif(
     }
 
     let FieldMeta {
+        widgets,
         tooltip,
         rect,
         default_value,
@@ -383,6 +409,18 @@ fn field_nif(
     let value = remap_inherited_button_value(&field_type, own_type, value);
     let default_value = remap_inherited_button_value(&field_type, own_type, default_value);
 
+    // Only the resolved button type gives appearance states field-value meaning.
+    let widgets = match field_type {
+        Some(FieldType::Button) => widgets,
+        _ => widgets
+            .into_iter()
+            .map(|widget| WidgetNif {
+                on_states: Vec::new(),
+                ..widget
+            })
+            .collect(),
+    };
+
     match field_type {
         Some(FieldType::Text) => Some(FieldNif::Text(TextFieldNif {
             name,
@@ -394,6 +432,7 @@ fn field_nif(
             rect,
             max_length,
             alignment,
+            widgets,
         })),
         // `/MaxLen` and `/Q` are text- and variable-text-field entries, so a
         // button carrying either is malformed and the value is dropped.
@@ -406,6 +445,7 @@ fn field_nif(
             tooltip,
             rect,
             on_states,
+            widgets,
         })),
         Some(FieldType::Choice) => Some(FieldNif::Choice(ChoiceFieldNif {
             name,
@@ -417,6 +457,7 @@ fn field_nif(
             rect,
             alignment,
             options: options.map(<[ChoiceOptionNif]>::to_vec),
+            widgets,
         })),
         Some(FieldType::Signature) => None,
         // `Unknown("")` is how the extractor spells "no /FT at all" (a grouping
@@ -430,6 +471,7 @@ fn field_nif(
             flags: common_flags_nif(bits),
             tooltip,
             rect,
+            widgets,
         })),
         None => Some(FieldNif::Unknown(UnknownFieldNif {
             name,
@@ -439,6 +481,7 @@ fn field_nif(
             flags: common_flags_nif(bits),
             tooltip,
             rect,
+            widgets,
         })),
     }
 }
@@ -447,9 +490,13 @@ pub fn document_form_field_to_nif(
     field: FormField,
     attrs: Option<ResolvedAttrs<'_>>,
     on_states: &[String],
+    widgets: Vec<WidgetNif>,
 ) -> Option<FieldNif> {
     // Built before the destructure below consumes `field`.
-    let meta = FieldMeta::from(&field);
+    let meta = FieldMeta {
+        widgets,
+        ..FieldMeta::from(&field)
+    };
     // Destructured because `value` moves into the mapper while `field_type` is
     // still borrowed by `field_nif`.
     let FormField {
@@ -483,12 +530,16 @@ pub fn editor_form_field_to_nif(
     wrapper: FormFieldWrapper,
     attrs: Option<ResolvedAttrs<'_>>,
     on_states: &[String],
+    widgets: Vec<WidgetNif>,
 ) -> Option<FieldNif> {
     // Off the source `FormField`, not the wrapper's own accessors: `bounds()`
     // misreads the `/Rect` corners as a size and `get_default_value()` discards
     // what it read. `original()` is `None` only for a field this binding never
     // creates, and an all-absent `FieldMeta` is the honest answer for one.
-    let meta = wrapper.original().map(FieldMeta::from).unwrap_or_default();
+    let meta = FieldMeta {
+        widgets,
+        ..wrapper.original().map(FieldMeta::from).unwrap_or_default()
+    };
 
     field_nif(
         wrapper.name().to_string(),

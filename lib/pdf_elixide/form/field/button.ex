@@ -12,6 +12,7 @@ defmodule PdfElixide.Form.Field.Button do
 
   `:on_states` lists each non-`Off` appearance state declared by the field's
   widgets, once and in widget order. `[]` means no state was found.
+  `PdfElixide.Form.Field.Widget` reports each box's states separately.
 
   `PdfElixide.Form.put_value/3` can write only `/Yes` and `/Off`, so writing a
   button's value back is not always faithful. See
@@ -22,7 +23,17 @@ defmodule PdfElixide.Form.Field.Button do
   alias PdfElixide.Form.Field
   alias PdfElixide.Geometry.Rect
 
-  @enforce_keys [:name, :kind, :value, :default_value, :flags, :tooltip, :rect, :on_states]
+  @enforce_keys [
+    :name,
+    :kind,
+    :value,
+    :default_value,
+    :flags,
+    :tooltip,
+    :rect,
+    :on_states,
+    :widgets
+  ]
 
   defstruct @enforce_keys
 
@@ -44,6 +55,7 @@ defmodule PdfElixide.Form.Field.Button do
           flags: PdfElixide.Form.Field.Button.Flags.t(),
           tooltip: String.t() | nil,
           rect: Rect.t() | nil,
-          on_states: [String.t()]
+          on_states: [String.t()],
+          widgets: [Field.Widget.t()]
         }
 end

@@ -37,7 +37,8 @@ defmodule PdfElixide.Form.Field.Choice do
     :tooltip,
     :rect,
     :alignment,
-    :options
+    :options,
+    :widgets
   ]
 
   defstruct @enforce_keys
@@ -59,6 +60,7 @@ defmodule PdfElixide.Form.Field.Choice do
           tooltip: String.t() | nil,
           rect: Rect.t() | nil,
           alignment: Field.alignment(),
-          options: [Field.option()] | nil
+          options: [Field.option()] | nil,
+          widgets: [Field.Widget.t()]
         }
 end

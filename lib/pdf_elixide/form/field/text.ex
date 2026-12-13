@@ -33,7 +33,8 @@ defmodule PdfElixide.Form.Field.Text do
     :tooltip,
     :rect,
     :max_length,
-    :alignment
+    :alignment,
+    :widgets
   ]
 
   defstruct @enforce_keys
@@ -55,6 +56,7 @@ defmodule PdfElixide.Form.Field.Text do
           tooltip: String.t() | nil,
           rect: Rect.t() | nil,
           max_length: non_neg_integer() | nil,
-          alignment: Field.alignment()
+          alignment: Field.alignment(),
+          widgets: [Field.Widget.t()]
         }
 end
