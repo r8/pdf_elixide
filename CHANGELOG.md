@@ -5,6 +5,15 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 <!-- changelog -->
 
+## [v0.27.0](https://github.com/r8/pdf_elixide/compare/v0.26.0...v0.27.0) (2026-12-13)
+
+
+
+
+### Features:
+
+* report each form widget's page and rectangle by [@r8](https://github.com/r8)
+
 ## [v0.26.0](https://github.com/r8/pdf_elixide/compare/v0.25.0...v0.26.0) (2026-11-09)
 
 
