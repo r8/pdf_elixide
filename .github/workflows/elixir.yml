@@ -49,10 +49,7 @@ jobs:
           #
           # The image tracks `release.yml`, which builds both of those artifacts
           # on `windows-2022`: testing on an image we do not ship from would
-          # weaken the point of the leg. **Move this when that moves.** It also
-          # cannot be a floating label — `windows-latest` and `windows-2025`
-          # both became the Visual Studio 2026 image in June 2026, which reports
-          # an `ImageOS` no released `erlef/setup-beam` knows how to map.
+          # weaken the point of the leg. **Move this when that moves.**
           #
           # It carries `checks:` false because credo, formatting, `hex.audit`
           # and `deps.unlock` read the same source on any host, so the Ubuntu
@@ -65,7 +62,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Set up Elixir
-        uses: erlef/setup-beam@v1.24.0
+        uses: erlef/setup-beam@v1.24.1
         with:
           elixir-version: ${{ matrix.elixir }}
           otp-version: ${{ matrix.otp }}
