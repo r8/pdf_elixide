@@ -229,6 +229,8 @@ defmodule PdfElixide.Form do
   field's `:on_states` before writing `true`. An unknown name, or a signature
   field, answers `:not_found`. The [Forms](guides/forms.md) guide has both.
 
+  Saved values rely on the viewer to redraw the field. See
+  [How a saved value is displayed](guides/forms.md#how-a-saved-value-is-displayed).
   """
   @spec put_value(Editor.t(), String.t(), Field.value()) ::
           {:ok, Editor.t()} | {:error, Error.t()}
@@ -334,25 +336,23 @@ defmodule PdfElixide.Form do
   Marks every page's form fields for flattening.
 
   Flattening draws each field's appearance into the page content and removes the
-  interactive fields, so the written PDF is no longer fillable. Nothing happens
-  until the next full write: `PdfElixide.Editor.save/3` without `:incremental`,
+  interactive fields, so the written PDF is no longer fillable. Eligible saved
+  values with blank appearances are also redrawn. Output changes at the next
+  full write: `PdfElixide.Editor.save/3` without `:incremental`,
   or `PdfElixide.Editor.to_binary/2`. An incremental save is refused once a page
   is marked, and because the mark cannot be removed it stays refused for the life
   of the editor — reopen the source for an unflattened document.
 
-  This also removes the document's AcroForm, and any signature field goes with
-  it — the dictionary stays in the file, but nothing references it anymore, so
-  the document comes back unsigned. `flatten/2` keeps the ones whose widgets
-  survive.
+  This also removes the AcroForm and all signature fields, so the saved document
+  is unsigned. `flatten/2` keeps the fields whose widgets survive.
 
   A document carrying no form is not an error.
 
   **Refused on an encrypted source**; filling is unaffected. See
   [What an encrypted source cannot do](guides/encryption.md#what-an-encrypted-source-cannot-do).
 
-  Returns the editor. Check `PdfElixide.Editor.flatten_warnings/1` after the
-  write: a field value can be flattened wrongly and still produce a valid PDF.
-  See [Flattening](guides/forms.md#flattening).
+  Returns the editor. Check `PdfElixide.Editor.flatten_warnings/1` after writing.
+  See [Flattening](guides/forms.md#flattening) for text limits and recovery steps.
   """
   @spec flatten(Editor.t()) :: {:ok, Editor.t()} | {:error, Error.t()}
   def flatten(%Editor{ref: ref} = editor) do

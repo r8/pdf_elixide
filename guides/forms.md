@@ -438,6 +438,13 @@ document information while retaining the original AcroForm structure:
 Other pending changes, including flatten marks, require a full rewrite. See
 [Saving edits](editing.md#saving-edits) for all incremental-save restrictions.
 
+### How a saved value is displayed
+
+Saving a value leaves its display to the viewer. Viewers that use only the
+stored appearance may show the previous value or a blank field.
+
+For consistent display, [flatten the form](#flattening) and check the warnings.
+
 ## Exporting field data
 
 `PdfElixide.Form.export/3` hands the form's values back on their own, as FDF or
@@ -584,11 +591,22 @@ flattening in one session means writing a full rewrite; see
 unflatten; reopen the source if you need an unflattened document. Writing twice
 gives you two flattened files.
 
-**Only ASCII text is drawn correctly when flattening generates a field's
-text.** This affects fields filled in the editor and fields without an
-appearance stream. Existing appearance streams copied unchanged retain their
-text. For non-ASCII values, leave the form unflattened; see
-[Check the warnings](#check-the-warnings) for what is reported.
+**Generated text supports only ASCII.** Flattening generates text for newly
+filled fields, fields without an appearance, and eligible saved values with
+blank appearances. Other appearances are copied unchanged, even if they show
+an older value. Generated text uses the field's font size and color, without
+its background or border. Leave non-ASCII values unflattened.
+
+**Some saved values cannot be redrawn:** non-ASCII values, password fields,
+fields with several widgets, shared names or final name segments, and names or
+rectangles flattening cannot read. These are named in
+[the warnings](#check-the-warnings). Hidden saved fields are skipped without a
+warning.
+
+**Large forms may be redrawn only in part.** A form of up to about a thousand
+fields is redrawn in full. Past that, the warnings name values left behind by
+the automatic redraw limit. Set those values again with
+`PdfElixide.Form.put_values/2` before flattening to request their redraw.
 
 **A flatten is drawn above a redaction box on the same page.** A page the write
 actually redacts also loses its widgets — along with every other annotation on
@@ -622,10 +640,10 @@ be drawn twice.
 
 ### Check the warnings
 
-`PdfElixide.Editor.flatten_warnings/1` lists what could not be flattened
-faithfully. It is empty until a write has happened, and it accumulates for the
-life of the editor rather than being cleared per write — so read it after the
-write you care about:
+`PdfElixide.Editor.flatten_warnings/1` reports problems with flattening.
+Field-text warnings appear once the field is marked and update when its value
+changes. Other warnings appear during writes and accumulate for the editor's
+lifetime. Read the list after the write you care about:
 
 ```elixir
 {:ok, bytes} = editor |> Form.flatten!() |> Editor.to_binary()
@@ -637,29 +655,27 @@ end
 :ok = Editor.close(editor)
 ```
 
-**Treat an empty list as "nothing was reported", not as "nothing was lost".**
-The list is a best effort: an inline annotation is dropped with no entry, and so
-is a widget whose appearance stream cannot be loaded. An empty list cannot
-establish that flattening was faithful.
+**An empty list does not guarantee faithful output.** Inline annotations and
+widgets whose appearance streams cannot be loaded can be lost without a warning.
 
 Reported cases include:
 
-  * **A newly set value containing text beyond Latin-1 or emoji that this
-    library cannot draw into an appearance.** Latin-1 values and fields not
-    filled in this editor receive no text warning; the text limitation in
-    [Flattening](#flattening) still applies.
-
-    Such a warning may suggest enabling wider font support; this library has
-    no such option. Take the warning to mean the field did not flatten legibly,
-    and handle it in your own code — leave the form unflattened, substitute a
-    value the field's font can render, or draw the text yourself before
-    flattening.
+  * **A field holds non-ASCII text.** Generated text has incorrect characters.
+  * **A value could not be drawn into its appearance.** The field keeps its
+    previous appearance, which may be blank or show an older value.
+  * **A field shares its name with another widget.** Its value may be drawn on
+    that widget too.
   * **A field with no appearance stream that could not be given one.** The
     warning names the field. If another appearance causes that page to be
     flattened, the field is removed without being drawn; if the page produces no
     appearances at all, nothing on it is drawn or removed.
   * **An XFA form left as it was** after a per-page flatten, whose XFA data may
     still reference widgets that are now gone.
+
+Each text warning starts with `field 'NAME'`, the field's full name. Leave it
+unflattened, use an ASCII value for a text-encoding warning, or draw the text
+yourself. Values beyond Latin-1 may also produce an unnamed warning suggesting
+wider font support; this library has no such option.
 
 ## Signature fields
 

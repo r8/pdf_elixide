@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ops::{Deref, DerefMut, Range},
     path::Path,
     sync::OnceLock,
@@ -7,14 +7,15 @@ use std::{
 
 use pdf_oxide::{
     compliance::PdfALevel,
-    editor::{DocumentEditor, DocumentInfo, EditableDocument},
+    editor::{form_fields::FormFieldValue, DocumentEditor, DocumentInfo, EditableDocument},
+    extractors::forms::FieldType,
     writer::EmbeddedFile,
     PdfDocument,
 };
 use rustler::NifResult;
 
 use crate::{
-    form_tree::{self, Resolved},
+    form_tree::{self, Appearance, Resolved, Widget},
     merge::{
         declares_structure, on_import_stack, root_declares_resources, Incoming, MergeError,
         PageAttrs,
@@ -85,6 +86,69 @@ pub(crate) struct OpenEditor {
     // Upstream's flatten warnings from a snapshot that did not land, which
     // upstream never clears and the next write reports again.
     discarded_warnings: Vec<Range<usize>>,
+    // `None` records a set value that is not a single string.
+    field_texts: HashMap<String, Option<String>>,
+    form_flatten: FormFlatten,
+    // Stored values that could not be redrawn at mark time.
+    undrawn: BTreeMap<String, Undrawn>,
+    redrawn: usize,
+    // Lazy because population loads every page's annotations.
+    widget_titles: OnceLock<HashMap<String, usize>>,
+}
+
+// Source-page indices survive moves and deletions.
+#[derive(Default)]
+struct FormFlatten {
+    all: bool,
+    pages: HashSet<usize>,
+}
+
+impl FormFlatten {
+    fn covers(&self, source: usize) -> bool {
+        self.all || self.pages.contains(&source)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Undrawn {
+    Stale,
+    NonAscii,
+    SharedName,
+}
+
+impl Undrawn {
+    fn warning(self, name: &str) -> String {
+        match self {
+            Undrawn::Stale => format!(
+                "field '{name}' holds a value that flattening could not draw into its appearance"
+            ),
+            Undrawn::NonAscii => format!(
+                "field '{name}' holds non-ASCII text, which flattening does not draw as written"
+            ),
+            Undrawn::SharedName => format!(
+                "field '{name}' shares its name with another widget, so flattening may draw \
+                 its value there as well"
+            ),
+        }
+    }
+}
+
+// Table 228, bit 14. Redrawing a password field would print its value.
+const PASSWORD_FLAG: u32 = 1 << 13;
+
+// Each setter re-extracts every field; bound automatic redraws' quadratic work.
+const REDRAW_BUDGET: usize = 1_000_000;
+
+fn redraw_allowance(fields: usize, redrawn: usize) -> usize {
+    (REDRAW_BUDGET / fields.max(1)).saturating_sub(redrawn)
+}
+
+// Redrawing hidden widgets would expose values the form keeps off the page.
+fn in_flatten(widget: &Widget, current: &HashSet<usize>, flatten: &FormFlatten) -> bool {
+    !widget.hidden
+        && widget
+            .page
+            .is_some_and(|page| current.contains(&page) && flatten.covers(page))
 }
 
 // What last replaced the editor with one built from bytes.
@@ -182,6 +246,11 @@ impl OpenEditor {
             pdf_a: None,
             carried_warnings: Vec::new(),
             discarded_warnings: Vec::new(),
+            field_texts: HashMap::new(),
+            form_flatten: FormFlatten::default(),
+            undrawn: BTreeMap::new(),
+            redrawn: 0,
+            widget_titles: OnceLock::new(),
             source_path_lossy: false,
         }
     }
@@ -225,8 +294,189 @@ impl OpenEditor {
                 .filter(|(index, _)| !self.discarded_warnings.iter().any(|r| r.contains(index)))
                 .map(|(_, warning)| warning.clone()),
         );
+        warnings.extend(self.text_warnings());
 
         warnings
+    }
+
+    pub(crate) fn set_field_value(
+        &mut self,
+        name: &str,
+        value: FormFieldValue,
+    ) -> pdf_oxide::error::Result<()> {
+        let text = match &value {
+            FormFieldValue::Text(text) | FormFieldValue::Choice(text) => Some(text.clone()),
+            _ => None,
+        };
+
+        self.editor.set_form_field_value(name, value)?;
+        self.field_texts.insert(name.to_string(), text);
+
+        Ok(())
+    }
+
+    // Re-setting a stored value enables upstream's generator for blank appearances.
+    pub(crate) fn flatten_form_text(&mut self, source_page: Option<usize>) {
+        match source_page {
+            Some(page) => {
+                self.form_flatten.pages.insert(page);
+            }
+            None => self.form_flatten.all = true,
+        }
+
+        // An unreadable tree is left to the write; walking it here is not safe.
+        if self.resolved_fields().is_err() {
+            return;
+        }
+
+        let current: HashSet<usize> = self.pages.iter().map(|page| page.source).collect();
+        let Self {
+            editor,
+            resolved_fields,
+            field_texts,
+            form_flatten,
+            undrawn,
+            redrawn,
+            widget_titles,
+            ..
+        } = self;
+        let Some(resolved) = resolved_fields.get() else {
+            return;
+        };
+        let Ok(fields) = editor.get_form_fields() else {
+            return;
+        };
+        let allowed = redraw_allowance(fields.len(), *redrawn);
+
+        let mut seen = HashSet::new();
+        let mut redraw = Vec::new();
+
+        for field in fields {
+            let name = field.name();
+
+            if !seen.insert(name.to_string())
+                || field_texts.contains_key(name)
+                || !resolved.is_writable(name)
+            {
+                continue;
+            }
+
+            let value = field.value();
+            let (FormFieldValue::Text(text) | FormFieldValue::Choice(text)) = &value else {
+                continue;
+            };
+            let attrs = resolved.attrs(name);
+            let field_type = attrs.as_ref().and_then(|attrs| attrs.field_type.as_ref());
+
+            if text.is_empty() || !matches!(field_type, Some(FieldType::Text | FieldType::Choice)) {
+                continue;
+            }
+
+            let widgets: Vec<&Widget> = resolved
+                .widgets(name)
+                .iter()
+                .filter(|widget| in_flatten(widget, &current, form_flatten))
+                .collect();
+            let appearances: Vec<Appearance> = widgets
+                .iter()
+                .map(|widget| {
+                    widget.obj_ref.map_or(Appearance::Other, |obj_ref| {
+                        form_tree::appearance(editor.source(), obj_ref)
+                    })
+                })
+                .collect();
+
+            let password = attrs
+                .and_then(|attrs| attrs.flags)
+                .is_some_and(|flags| flags & PASSWORD_FLAG != 0);
+            let redrawable = text.is_ascii()
+                && !password
+                && widgets.iter().all(|widget| widget.redraws_for(name))
+                && !resolved.shares_leaf(name);
+
+            if appearances.contains(&Appearance::Blank) {
+                // Every widget the value would land on has to be this field's.
+                let unshared = redrawable && {
+                    let titles =
+                        widget_titles.get_or_init(|| form_tree::widget_titles(editor.source()));
+
+                    form_tree::claimed_by(titles, name) == widgets.len()
+                };
+
+                if unshared && redraw.len() < allowed {
+                    redraw.push((name.to_string(), value));
+                } else {
+                    undrawn.insert(name.to_string(), Undrawn::Stale);
+                }
+            } else if appearances.contains(&Appearance::Missing) && !text.is_ascii() {
+                undrawn.insert(name.to_string(), Undrawn::NonAscii);
+            }
+        }
+
+        for (name, value) in redraw {
+            let text = match &value {
+                FormFieldValue::Text(text) | FormFieldValue::Choice(text) => text.clone(),
+                _ => continue,
+            };
+
+            if editor.set_form_field_value(&name, value).is_ok() {
+                *redrawn += 1;
+                field_texts.insert(name, Some(text));
+            } else {
+                undrawn.insert(name, Undrawn::Stale);
+            }
+        }
+    }
+
+    fn claims_others(&self, name: &str, own: &[&Widget]) -> bool {
+        let titles = self
+            .widget_titles
+            .get_or_init(|| form_tree::widget_titles(self.editor.source()));
+
+        form_tree::claimed_by(titles, name) != own.len()
+    }
+
+    // Derived on each read, so a value set after its page was marked counts.
+    fn text_warnings(&self) -> Vec<String> {
+        let Some(resolved) = self.resolved_fields.get() else {
+            return Vec::new();
+        };
+
+        let current: HashSet<usize> = self.pages.iter().map(|page| page.source).collect();
+        let names: BTreeSet<&String> = self.field_texts.keys().chain(self.undrawn.keys()).collect();
+
+        names
+            .into_iter()
+            .filter_map(|name| {
+                let widgets: Vec<&Widget> = resolved
+                    .widgets(name)
+                    .iter()
+                    .filter(|widget| in_flatten(widget, &current, &self.form_flatten))
+                    .collect();
+
+                if widgets.is_empty() {
+                    return None;
+                }
+
+                let undrawn = match self.field_texts.get(name) {
+                    Some(Some(text)) if !text.is_empty() => {
+                        if !widgets.iter().all(|widget| widget.redraws_for(name)) {
+                            Some(Undrawn::Stale)
+                        } else if resolved.shares_leaf(name) || self.claims_others(name, &widgets) {
+                            Some(Undrawn::SharedName)
+                        } else if !text.is_ascii() {
+                            Some(Undrawn::NonAscii)
+                        } else {
+                            None
+                        }
+                    }
+                    Some(_) => None,
+                    None => self.undrawn.get(name).copied(),
+                };
+
+                undrawn.map(|undrawn| undrawn.warning(name))
+            })
+            .collect()
     }
 
     // Normalize imported pages through a snapshot so later page operations treat
@@ -1048,6 +1298,16 @@ mod tests {
 
     fn open(name: &str) -> OpenEditor {
         OpenEditor::new(DocumentEditor::open(fixture(name)).expect("fixture opens"))
+    }
+
+    #[test]
+    fn the_redraw_allowance_shrinks_with_the_form_and_with_use() {
+        assert_eq!(redraw_allowance(36, 0), REDRAW_BUDGET / 36);
+        assert_eq!(redraw_allowance(1_000, 0), 1_000);
+        assert_eq!(redraw_allowance(20_000, 0), 50);
+        assert_eq!(redraw_allowance(20_000, 30), 20);
+        assert_eq!(redraw_allowance(20_000, 80), 0);
+        assert_eq!(redraw_allowance(0, 0), REDRAW_BUDGET);
     }
 
     #[test]

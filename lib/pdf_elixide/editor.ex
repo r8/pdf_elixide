@@ -2398,21 +2398,10 @@ defmodule PdfElixide.Editor do
   @doc """
   Lists the warnings collected while flattening.
 
-  Flattening is deferred, so warnings cannot appear before a full write processes
-  a flatten mark. Each entry describes a problem encountered while flattening —
-  most importantly a newly set non-Latin or emoji field value that this library
-  cannot draw into an appearance, which is written with wrong glyphs or none
-  while the PDF stays otherwise valid. The warning is the only signal that
-  happened.
+  Read the list after writing. An empty list does not guarantee faithful output.
 
-  Warnings accumulate for the life of the editor and are never cleared, so a
-  second write reports the first one's entries again. Read the list after the
-  write you care about.
-
-  **The list is a best effort, not an inventory.** Some losses are recorded
-  nowhere, so an empty list is not proof that the written document matches the
-  original. [Flattening](guides/forms.md#flattening) says
-  which, and what each warning means.
+  See [Check the warnings](guides/forms.md#check-the-warnings) for when warnings
+  appear, how they change, and how to handle them.
   """
   @spec flatten_warnings(t()) :: {:ok, [String.t()]} | {:error, Error.t()}
   def flatten_warnings(%__MODULE__{ref: ref}) do

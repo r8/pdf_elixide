@@ -1424,7 +1424,7 @@ defmodule PdfElixide.UpstreamDriftTest do
       assert [_ | _] = Editor.flatten_warnings!(editor)
     end
 
-    test "a filled Latin-1 value flattens as UTF-8 bytes, unreported" do
+    test "a filled Latin-1 value flattens as UTF-8 bytes, reported by name only" do
       flattened = fn value ->
         editor = Editor.open!(@flatten_pdf)
         on_exit(fn -> Editor.close(editor) end)
@@ -1443,7 +1443,12 @@ defmodule PdfElixide.UpstreamDriftTest do
 
       assert ascii =~ "(cafe) Tj"
       assert latin1 =~ "(caf\xC3\xA9) Tj"
-      assert latin1_warnings == ascii_warnings
+
+      assert latin1_warnings ==
+               ascii_warnings ++
+                 [
+                   "field 'full_name' holds non-ASCII text, which flattening does not draw as written"
+                 ]
     end
 
     test "warnings accumulate across writes rather than being cleared" do

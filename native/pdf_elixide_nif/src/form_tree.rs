@@ -92,6 +92,190 @@ pub struct Widget {
     pub page: Option<usize>,
     pub rect: Option<[f64; 4]>,
     pub on_states: Vec<String>,
+    pub obj_ref: Option<ObjectRef>,
+    // Match upstream flattening: direct `/T`, decoded as lossy UTF-8.
+    pub title: Option<String>,
+    pub generates: bool,
+    // Hidden or NoView (Table 165).
+    pub hidden: bool,
+}
+
+impl Widget {
+    pub fn redraws_for(&self, name: &str) -> bool {
+        self.generates
+            && self
+                .title
+                .as_deref()
+                .is_some_and(|title| title == name || title == leaf(name))
+    }
+}
+
+// Count page widgets, including orphans: upstream matches those too.
+pub fn widget_titles(doc: &PdfDocument) -> HashMap<String, usize> {
+    let mut titles = HashMap::new();
+
+    for index in 0..doc.page_count().unwrap_or_default() {
+        let Ok(page) = doc.get_page(index) else {
+            continue;
+        };
+        let Some(annots) = page
+            .as_dict()
+            .and_then(|dict| dict.get("Annots"))
+            .and_then(|raw| resolve(doc, raw))
+        else {
+            continue;
+        };
+
+        for annot in annots.as_array().into_iter().flatten() {
+            let Some(annot) = resolve(doc, annot) else {
+                continue;
+            };
+            let Some(dict) = annot.as_dict() else {
+                continue;
+            };
+
+            if dict.get("Subtype").and_then(Object::as_name) != Some("Widget") {
+                continue;
+            }
+
+            if let Some(Object::String(bytes)) = dict.get("T") {
+                *titles
+                    .entry(String::from_utf8_lossy(bytes).into_owned())
+                    .or_default() += 1;
+            }
+        }
+    }
+
+    titles
+}
+
+pub fn claimed_by(titles: &HashMap<String, usize>, name: &str) -> usize {
+    let count = |title: &str| titles.get(title).copied().unwrap_or_default();
+
+    match leaf(name) {
+        last if last == name => count(name),
+        last => count(name) + count(last),
+    }
+}
+
+// Table 1: NUL, tab, line feed, form feed, carriage return and space.
+fn is_pdf_space(byte: u8) -> bool {
+    matches!(byte, 0 | 9 | 10 | 12 | 13 | 32)
+}
+
+const HIDDEN_FLAGS: i64 = 2 | 32;
+
+// Match upstream's stricter lookup; resolving entries here would overpromise redraws.
+fn generates_text(doc: &PdfDocument, dict: &HashMap<String, Object>) -> bool {
+    let is_widget = dict.get("Subtype").and_then(Object::as_name) == Some("Widget");
+    let has_rect = matches!(dict.get("Rect"), Some(Object::Array(corners)) if corners.len() == 4);
+
+    if !is_widget || !has_rect {
+        return false;
+    }
+
+    let mut field_type = dict.get("FT").and_then(Object::as_name).map(String::from);
+    let mut parent = dict.get("Parent").and_then(Object::as_reference);
+    let mut depth = 0;
+
+    while let (None, Some(parent_ref), true) = (&field_type, parent, depth < 10) {
+        depth += 1;
+
+        let Ok(object) = doc.load_object(parent_ref) else {
+            break;
+        };
+        let Some(parent_dict) = object.as_dict() else {
+            break;
+        };
+
+        field_type = parent_dict
+            .get("FT")
+            .and_then(Object::as_name)
+            .map(String::from);
+        parent = parent_dict.get("Parent").and_then(Object::as_reference);
+    }
+
+    matches!(field_type.as_deref(), Some("Tx" | "Ch"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Appearance {
+    // No usable `/AP /N`; upstream generates from the stored value.
+    Missing,
+    Blank,
+    // Preserve anything not known to be blank.
+    Other,
+}
+
+pub fn appearance(doc: &PdfDocument, widget: ObjectRef) -> Appearance {
+    let Ok(object) = doc.load_object(widget) else {
+        return Appearance::Other;
+    };
+    let Some(dict) = object.as_dict() else {
+        return Appearance::Other;
+    };
+    let Some(Object::Dictionary(ap)) = dict.get("AP").and_then(|raw| resolve(doc, raw)) else {
+        return Appearance::Missing;
+    };
+    let Some(normal) = ap.get("N").and_then(|raw| resolve(doc, raw)) else {
+        return Appearance::Missing;
+    };
+
+    if !matches!(normal, Object::Stream { .. }) {
+        return Appearance::Other;
+    }
+
+    match normal.decode_stream_data() {
+        Ok(content) if !shows_text(&content) => Appearance::Blank,
+        _ => Appearance::Other,
+    }
+}
+
+// Ambiguous content must preserve the appearance rather than risk replacing text.
+// Not `parse_content_stream`: it returns a partial parse as a success.
+fn shows_text(content: &[u8]) -> bool {
+    let regular = |byte: u8| !is_pdf_space(byte) && !b"()<>[]{}/%".contains(&byte);
+    let run = |from: usize| {
+        content[from..]
+            .iter()
+            .position(|byte| !regular(*byte))
+            .map_or(content.len(), |length| from + length)
+    };
+    let mut at = 0;
+
+    while at < content.len() {
+        at = match content[at] {
+            b'%' => return true,
+            b'(' if content.get(at + 1) == Some(&b')') => at + 2,
+            b'(' => return true,
+            b'<' if content.get(at + 1) == Some(&b'<') => at + 2,
+            b'<' => {
+                let Some(length) = content[at + 1..].iter().position(|byte| *byte == b'>') else {
+                    return true;
+                };
+                let digits = &content[at + 1..at + 1 + length];
+
+                if !digits.iter().all(|byte| is_pdf_space(*byte)) {
+                    return true;
+                }
+
+                at + length + 2
+            }
+            b'/' => run(at + 1),
+            byte if regular(byte) => {
+                let end = run(at);
+
+                if matches!(&content[at..end], b"Do" | b"BI") {
+                    return true;
+                }
+
+                end
+            }
+            _ => at + 1,
+        };
+    }
+
+    false
 }
 
 // Keep the walk BEAM-independent; build reason atoms only at its boundary.
@@ -133,6 +317,11 @@ pub struct Resolved {
     widgets: HashMap<Owner, Vec<Widget>>,
     // The visit that upstream's first row of each inline name pairs with.
     inline_owners: HashMap<String, usize>,
+    leaves: HashMap<String, usize>,
+}
+
+fn leaf(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or(name)
 }
 
 impl Resolved {
@@ -172,6 +361,11 @@ impl Resolved {
         self.owner(name)
             .and_then(|owner| self.on_states.get(&owner))
             .map_or(&[], Vec::as_slice)
+    }
+
+    // Upstream's last-segment fallback can overwrite another field's widget.
+    pub fn shares_leaf(&self, name: &str) -> bool {
+        self.leaves.get(leaf(name)).is_some_and(|count| *count > 1)
     }
 
     pub fn widgets(&self, name: &str) -> &[Widget] {
@@ -234,6 +428,12 @@ fn resolved_of(fields: &[FormField], walked: Walked) -> Resolved {
                 .and_then(VecDeque::pop_front),
             Some(_) => None,
         };
+
+        // Count before deduplication so duplicate names still block redraws.
+        *resolved
+            .leaves
+            .entry(leaf(&field.full_name).to_string())
+            .or_default() += 1;
 
         if !resolved.names.insert(field.full_name.clone()) {
             continue;
@@ -864,6 +1064,18 @@ impl Walker<'_> {
                         page: obj_ref.and_then(|r| self.widget_pages.get(&r).copied()),
                         rect: rect_of(self.doc, dict),
                         on_states: names.clone(),
+                        obj_ref,
+                        title: match dict.get("T") {
+                            Some(Object::String(bytes)) => {
+                                Some(String::from_utf8_lossy(bytes).into_owned())
+                            }
+                            _ => None,
+                        },
+                        generates: generates_text(self.doc, dict),
+                        hidden: matches!(
+                            dict.get("F").and_then(|raw| resolve(self.doc, raw)),
+                            Some(Object::Integer(flags)) if flags & HIDDEN_FLAGS != 0
+                        ),
                     };
 
                     self.record_widget(owner, obj_ref, widget);
@@ -1412,5 +1624,77 @@ mod tests {
             assert_eq!(walk_detached(&bush(3, 2), 15), Ok(()));
             assert_eq!(walk_detached(&bush(3, 2), 14), Err(Refused::TooLarge));
         }
+    }
+
+    #[test]
+    fn an_appearance_shows_no_text_only_when_nothing_could_carry_any() {
+        for blank in [
+            &b""[..],
+            b"q Q",
+            b"/Tx BMC\nEMC\n",
+            b"/Tx <</MCID 0>> BDC q 1 1 0.8 rg 0 0 10 10 re f Q EMC",
+            b"/Tx BMC BT /Helv 10 Tf () Tj ET EMC",
+            b"BT <> Tj < > Tj [() <>] TJ ET",
+            b"q /Do gs /BI gs Q",
+            b"q\0Q <\0> Tj",
+        ] {
+            assert!(!shows_text(blank), "{:?}", String::from_utf8_lossy(blank));
+        }
+
+        for shown in [
+            &b"BT (Kept) Tj ET"[..],
+            b"BT <4B657074> Tj ET",
+            b"BT [(Ke) 20 (pt)] TJ ET",
+            b"BT (Visual) %comment\n Tj ET",
+            b"q % note\n Q",
+            b"q /Fm0 Do Q",
+            b"q/Fm0 Do\nQ",
+            b"BT ( ) Tj ET",
+            b"BT (\\051) Tj ET",
+            b"BT <20> Tj ET",
+            b"BT <4B",
+            b"BT (",
+            b"q BI /W 1 /H 1 ID x EI Q",
+            b"q /Fm0 Do\0Q",
+            b"q /Fm0\0Do Q",
+        ] {
+            assert!(shows_text(shown), "{:?}", String::from_utf8_lossy(shown));
+        }
+    }
+
+    #[test]
+    fn a_widget_redraws_for_its_own_title_alone() {
+        let widget = |title: Option<&str>| Widget {
+            title: title.map(String::from),
+            generates: true,
+            ..Widget::default()
+        };
+
+        assert!(widget(Some("city")).redraws_for("city"));
+        assert!(widget(Some("city")).redraws_for("party.city"));
+        assert!(widget(Some("party.city")).redraws_for("party.city"));
+        assert!(!widget(Some("party")).redraws_for("party.city"));
+        assert!(!widget(Some("\u{FFFD}\u{FFFD}\0b")).redraws_for("b"));
+        assert!(!widget(None).redraws_for("city"));
+
+        let ungenerated = Widget {
+            generates: false,
+            ..widget(Some("city"))
+        };
+        assert!(!ungenerated.redraws_for("city"));
+    }
+
+    #[test]
+    fn a_set_value_claims_every_widget_titled_with_the_name_or_its_last_segment() {
+        let titles = HashMap::from([
+            (String::from("city"), 2),
+            (String::from("party.city"), 1),
+            (String::from("buyer"), 1),
+        ]);
+
+        assert_eq!(claimed_by(&titles, "buyer"), 1);
+        assert_eq!(claimed_by(&titles, "city"), 2);
+        assert_eq!(claimed_by(&titles, "party.city"), 3);
+        assert_eq!(claimed_by(&titles, "absent"), 0);
     }
 }

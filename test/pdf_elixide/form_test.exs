@@ -25,6 +25,7 @@ defmodule PdfElixide.FormTest do
   @widgets_pdf Path.join(@fixtures, "form_widgets.pdf")
   @no_form_pdf Path.join(@fixtures, "sample.pdf")
   @flatten_pdf Path.join(@fixtures, "flatten.pdf")
+  @stale_pdf Path.join(@fixtures, "form_stale_appearance.pdf")
 
   # The three `form.pdf` fields, in file order — one per struct the fixture can
   # express, which is every struct but `Unknown`.
@@ -1640,6 +1641,308 @@ defmodule PdfElixide.FormTest do
       editor = Editor.open!(@flatten_pdf)
 
       assert_raise FunctionClauseError, fn -> Form.flatten(editor, -1) end
+    end
+  end
+
+  describe "flattening a value an earlier editor saved" do
+    @stale "holds a value that flattening could not draw into its appearance"
+    @non_ascii "holds non-ASCII text, which flattening does not draw as written"
+
+    defp saved(pairs) do
+      editor = Editor.open!(@stale_pdf)
+      bytes = editor |> Form.put_values!(pairs) |> Editor.to_binary!()
+      :ok = Editor.close(editor)
+
+      bytes
+    end
+
+    # Keep streams uncompressed for content assertions.
+    defp flattened(editor, flatten \\ &Form.flatten!/1) do
+      bytes = editor |> flatten.() |> Editor.to_binary!(compress: false)
+      warnings = Editor.flatten_warnings!(editor)
+      :ok = Editor.close(editor)
+
+      {bytes, warnings}
+    end
+
+    defp draws?(bytes, text), do: bytes =~ "(#{text}) Tj"
+
+    defp generated(bytes, text) do
+      [object] = Regex.run(~r/BT\n(?:[^\n]*\n){3}\(#{Regex.escape(text)}\) Tj\nET/, bytes)
+
+      object
+    end
+
+    defp generated_count(bytes), do: length(Regex.scan(~r/Td\n\([^)]*\) Tj\nET/, bytes))
+
+    test "draws it as a flatten in the filling editor does" do
+      pairs = [{"buyer", "Jane Doe"}, {"address", "123 Main St"}]
+
+      {same, []} = @stale_pdf |> Editor.open!() |> Form.put_values!(pairs) |> flattened()
+      {reopened, []} = pairs |> saved() |> Editor.from_binary!() |> flattened()
+
+      for {_name, text} <- pairs do
+        assert reopened =~ generated(same, text)
+      end
+
+      # `buyer` sizes its text automatically, `address` names ten points.
+      refute generated(reopened, "Jane Doe") =~ "/Helv 10 Tf"
+      assert generated(reopened, "123 Main St") =~ "/Helv 10 Tf"
+    end
+
+    test "draws nothing for a field that was never filled" do
+      {bytes, warnings} =
+        [{"buyer", "Jane Doe"}] |> saved() |> Editor.from_binary!() |> flattened()
+
+      assert warnings == []
+      assert generated_count(bytes) == 1
+    end
+
+    test "leaves an appearance that already shows text" do
+      {bytes, warnings} = @stale_pdf |> Editor.open!() |> flattened()
+
+      assert warnings == []
+      assert generated_count(bytes) == 0
+      assert bytes =~ "0.25 0.5 0.75 rg\nBT /Helv 10 Tf 2 5 Td (Kept) Tj"
+      # `commented` shows its text through a string a comment follows.
+      refute draws?(bytes, "Seen")
+    end
+
+    test "still draws a field that has no appearance" do
+      {bytes, warnings} = [{"noap", "No AP"}] |> saved() |> Editor.from_binary!() |> flattened()
+
+      assert warnings == []
+      assert draws?(bytes, "No AP")
+    end
+
+    test "draws a combo box selection" do
+      {bytes, warnings} = [{"state", "NC"}] |> saved() |> Editor.from_binary!() |> flattened()
+
+      assert warnings == []
+      assert draws?(bytes, "NC")
+    end
+
+    test "leaves a check box to its own appearance states" do
+      {bytes, warnings} = [{"agree", true}] |> saved() |> Editor.from_binary!() |> flattened()
+
+      assert warnings == []
+      assert generated_count(bytes) == 0
+    end
+
+    @tag :tmp_dir
+    test "draws a value an incremental save wrote", %{tmp_dir: tmp_dir} do
+      path = Path.join(tmp_dir, "filled.pdf")
+      File.cp!(@stale_pdf, path)
+
+      editor = Editor.open!(path)
+      editor |> Form.put_value!("address", "123 Main St") |> Editor.save!(path, incremental: true)
+      :ok = Editor.close(editor)
+
+      {bytes, warnings} = path |> Editor.open!() |> flattened()
+
+      assert warnings == []
+      assert draws?(bytes, "123 Main St")
+    end
+
+    test "redraws only the fields on the page being flattened" do
+      pairs = [{"buyer", "José"}, {"later", "Later"}]
+
+      {bytes, warnings} =
+        pairs |> saved() |> Editor.from_binary!() |> flattened(&Form.flatten!(&1, 1))
+
+      assert warnings == []
+      assert draws?(bytes, "Later")
+
+      {:ok, doc} = Document.from_binary(bytes)
+      assert Form.value!(doc, "buyer") == "José"
+    end
+
+    test "reports a non-ASCII value it leaves undrawn" do
+      {bytes, warnings} =
+        [{"buyer", "José"}, {"address", "Zoë"}] |> saved() |> Editor.from_binary!() |> flattened()
+
+      assert warnings == ["field 'address' #{@stale}", "field 'buyer' #{@stale}"]
+      assert generated_count(bytes) == 0
+    end
+
+    test "reports a non-ASCII value drawn for a field with no appearance" do
+      {_bytes, warnings} = [{"noap", "José"}] |> saved() |> Editor.from_binary!() |> flattened()
+
+      assert warnings == ["field 'noap' #{@non_ascii}"]
+    end
+
+    test "reports a password field rather than drawing it" do
+      {bytes, warnings} =
+        [{"secret", "hunter2"}] |> saved() |> Editor.from_binary!() |> flattened()
+
+      assert warnings == ["field 'secret' #{@stale}"]
+      refute draws?(bytes, "hunter2")
+    end
+
+    test "reports a field drawn through several widgets, in either editor" do
+      pairs = [{"multi", "Twice"}]
+
+      {same, same_warnings} =
+        @stale_pdf |> Editor.open!() |> Form.put_values!(pairs) |> flattened()
+
+      {reopened, reopened_warnings} = pairs |> saved() |> Editor.from_binary!() |> flattened()
+
+      assert same_warnings == ["field 'multi' #{@stale}"]
+      assert reopened_warnings == same_warnings
+      refute draws?(same, "Twice")
+      refute draws?(reopened, "Twice")
+    end
+
+    # `wide` spells its name in UTF-16 and `indirect` holds it by reference.
+    test "reports a field its widget does not name in plain bytes, in either editor" do
+      pairs = [{"wide", "Wide"}, {"indirect", "Held"}]
+      expected = ["field 'indirect' #{@stale}", "field 'wide' #{@stale}"]
+
+      {same, same_warnings} =
+        @stale_pdf |> Editor.open!() |> Form.put_values!(pairs) |> flattened()
+
+      {reopened, reopened_warnings} = pairs |> saved() |> Editor.from_binary!() |> flattened()
+
+      assert same_warnings == expected
+      assert reopened_warnings == expected
+
+      for bytes <- [same, reopened], {_name, text} <- pairs do
+        refute draws?(bytes, text)
+      end
+    end
+
+    test "keeps a hidden field's value off the page, and says nothing of it" do
+      {bytes, warnings} =
+        [{"hidden", "Unseen"}] |> saved() |> Editor.from_binary!() |> flattened()
+
+      assert warnings == []
+      refute draws?(bytes, "Unseen")
+    end
+
+    # `boxed` holds its `/Rect` by reference, which `fields/1` still reads.
+    test "reports a field whose widget cannot be given generated text, in either editor" do
+      pairs = [{"boxed", "Boxed"}]
+      expected = ["field 'boxed' #{@stale}"]
+
+      editor = Editor.open!(@stale_pdf)
+      assert %Rect{} = Form.field!(editor, "boxed").rect
+
+      {same, same_warnings} = editor |> Form.put_values!(pairs) |> flattened()
+      {reopened, reopened_warnings} = pairs |> saved() |> Editor.from_binary!() |> flattened()
+
+      assert same_warnings == expected
+      assert reopened_warnings == expected
+      refute draws?(same, "Boxed")
+      refute draws?(reopened, "Boxed")
+    end
+
+    test "draws a value whose appearance holds only an empty text operand" do
+      {bytes, warnings} =
+        [{"emptied", "First"}] |> saved() |> Editor.from_binary!() |> flattened()
+
+      assert warnings == []
+      assert draws?(bytes, "First")
+    end
+
+    # The second `twin` shows `Other`; a redraw of the first would replace it.
+    test "leaves a field whose name a second field repeats" do
+      {bytes, warnings} = [{"twin", "First"}] |> saved() |> Editor.from_binary!() |> flattened()
+
+      assert warnings == ["field 'twin' #{@stale}"]
+      refute draws?(bytes, "First")
+      assert generated_count(bytes) == 0
+    end
+
+    # A second `claimed` widget sits in the page's annotations and in no field.
+    test "leaves a field whose name a widget outside the form carries" do
+      {bytes, warnings} =
+        [{"claimed", "First"}] |> saved() |> Editor.from_binary!() |> flattened()
+
+      assert warnings == ["field 'claimed' #{@stale}"]
+      refute draws?(bytes, "First")
+      assert generated_count(bytes) == 0
+    end
+
+    test "leaves a field whose last name segment another field shares" do
+      {bytes, warnings} =
+        [{"party.city", "Raleigh"}] |> saved() |> Editor.from_binary!() |> flattened()
+
+      assert warnings == ["field 'party.city' #{@stale}"]
+      refute draws?(bytes, "Raleigh")
+    end
+  end
+
+  describe "flatten warnings for a value set in the same editor" do
+    test "name a field holding non-ASCII text, before the write and after it" do
+      editor = Editor.open!(@stale_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      Form.put_value!(editor, "buyer", "José")
+      assert Editor.flatten_warnings!(editor) == []
+
+      Form.flatten!(editor)
+      expected = ["field 'buyer' holds non-ASCII text, which flattening does not draw as written"]
+      assert Editor.flatten_warnings!(editor) == expected
+
+      Editor.to_binary!(editor)
+      Editor.to_binary!(editor)
+      assert Editor.flatten_warnings!(editor) == expected
+    end
+
+    test "follow the value: a later ASCII one withdraws the warning" do
+      editor = Editor.open!(@stale_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      editor |> Form.flatten!() |> Form.put_value!("buyer", "José")
+      assert [_warning] = Editor.flatten_warnings!(editor)
+
+      Form.put_value!(editor, "buyer", "Jose")
+      assert Editor.flatten_warnings!(editor) == []
+    end
+
+    test "name a field whose value may land on another field's widget" do
+      editor = Editor.open!(@stale_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      bytes =
+        editor
+        |> Form.put_value!("party.city", "Raleigh")
+        |> Form.flatten!()
+        |> Editor.to_binary!(compress: false)
+
+      assert Editor.flatten_warnings!(editor) == [
+               "field 'party.city' shares its name with another widget, so flattening may " <>
+                 "draw its value there as well"
+             ]
+
+      assert length(Regex.scan(~r/\(Raleigh\) Tj/, bytes)) == 2
+    end
+
+    test "name a field whose value lands on a widget outside the form" do
+      editor = Editor.open!(@stale_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      bytes =
+        editor
+        |> Form.put_value!("claimed", "Replacement")
+        |> Form.flatten!()
+        |> Editor.to_binary!(compress: false)
+
+      assert Editor.flatten_warnings!(editor) == [
+               "field 'claimed' shares its name with another widget, so flattening may " <>
+                 "draw its value there as well"
+             ]
+
+      assert length(Regex.scan(~r/\(Replacement\) Tj/, bytes)) == 2
+    end
+
+    test "say nothing for a page that is not flattened" do
+      editor = Editor.open!(@stale_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      editor |> Form.put_value!("buyer", "José") |> Form.flatten!(1)
+
+      assert Editor.flatten_warnings!(editor) == []
     end
   end
 end

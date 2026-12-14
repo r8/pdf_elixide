@@ -441,11 +441,11 @@ fn editor_set_form_field_value(
 ) -> NifResult<Atom> {
     resource.editor.with_lock(|editor| {
         // Inside the guard, per `Closable::with_lock`.
-        let (resolved, upstream) = editor.resolved_fields()?;
+        let (resolved, _upstream) = editor.resolved_fields()?;
         ensure_writable(resolved, &name)?;
 
-        upstream
-            .set_form_field_value(&name, set_value_from_nif(value))
+        editor
+            .set_field_value(&name, set_value_from_nif(value))
             .map_err(to_nif_err)?;
 
         Ok(atoms::ok())
@@ -464,14 +464,14 @@ fn editor_set_form_field_values(
         }
 
         // Preflight every name so an unknown field cannot partially apply the batch.
-        let (resolved, upstream) = editor.resolved_fields()?;
+        let (resolved, _upstream) = editor.resolved_fields()?;
         for (name, _value) in &pairs {
             ensure_writable(resolved, name)?;
         }
 
         for (name, value) in pairs {
-            upstream
-                .set_form_field_value(&name, set_value_from_nif(value))
+            editor
+                .set_field_value(&name, set_value_from_nif(value))
                 .map_err(to_nif_err)?;
         }
 
@@ -1211,6 +1211,8 @@ fn editor_flatten_forms(resource: ResourceArc<EditorResource>) -> NifResult<Atom
             }
         }
 
+        editor.flatten_form_text(None);
+
         Ok(atoms::ok())
     })
 }
@@ -1227,10 +1229,13 @@ fn editor_flatten_forms_on_page(
         // Validate before marking: a cyclic hierarchy can overflow the stack during writing.
         editor.resolved_fields()?;
 
+        let source_page = editor.source_page(page_index)?;
+
         editor
             .flatten_forms_on_page(page_index)
             .map_err(to_nif_err)?;
         editor.mark(Marked::Forms);
+        editor.flatten_form_text(Some(source_page));
 
         Ok(atoms::ok())
     })
@@ -2273,6 +2278,34 @@ mod tests {
                 "WIDGETAP"
             ),
             "upstream now decrypts the appearance streams a form flatten reads"
+        );
+    }
+
+    #[test]
+    fn upstream_still_copies_a_blank_appearance_over_a_saved_value() {
+        let filled = || {
+            let mut editor =
+                DocumentEditor::open(fixture("form_stale_appearance.pdf")).expect("fixture opens");
+            editor
+                .set_form_field_value("address", FormFieldValue::Text(String::from("Stale")))
+                .expect("the field takes a value");
+
+            editor
+        };
+
+        assert!(
+            holds(&flattened(filled(), true), "(Stale) Tj"),
+            "the filling editor no longer draws the value; fix that before reading the canary"
+        );
+
+        let saved = filled()
+            .save_to_bytes_with_options(SaveOptions::full_rewrite())
+            .expect("the filled form saves");
+        let reopened = DocumentEditor::from_bytes(saved).expect("the saved form reopens");
+
+        assert!(
+            !holds(&flattened(reopened, true), "(Stale) Tj"),
+            "upstream now draws a saved value itself; drop `flatten_form_text`'s redraw"
         );
     }
 
