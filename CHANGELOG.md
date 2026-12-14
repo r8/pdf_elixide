@@ -5,6 +5,15 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 <!-- changelog -->
 
+## [v0.27.1](https://github.com/r8/pdf_elixide/compare/v0.27.0...v0.27.1) (2026-12-14)
+
+
+
+
+### Bug Fixes:
+
+* redraw saved form values and report flattening losses by [@r8](https://github.com/r8)
+
 ## [v0.27.0](https://github.com/r8/pdf_elixide/compare/v0.26.0...v0.27.0) (2026-12-13)
 
 
