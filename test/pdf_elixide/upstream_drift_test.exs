@@ -8,7 +8,6 @@ defmodule PdfElixide.UpstreamDriftTest do
   @moduletag :upstream_drift
 
   alias PdfElixide.Builder
-  alias PdfElixide.Compliance
   alias PdfElixide.Document
   alias PdfElixide.Document.Image
   alias PdfElixide.Document.Page
@@ -26,15 +25,14 @@ defmodule PdfElixide.UpstreamDriftTest do
   @fixtures Path.join([__DIR__, "..", "fixtures"])
   @extraction_pdf Path.join(@fixtures, "extraction.pdf")
   @table_pdf Path.join(@fixtures, "table.pdf")
-  @metadata_encodings_pdf Path.join(@fixtures, "metadata_encodings.pdf")
   @broken_page_pdf Path.join(@fixtures, "broken_page.pdf")
   @fonts_unresolved_pdf Path.join(@fixtures, "fonts_unresolved.pdf")
-  @image_pdf Path.join(@fixtures, "image.pdf")
   @encrypted_pdf Path.join(@fixtures, "encrypted.pdf")
   @encrypted_cleartext_pdf Path.join(@fixtures, "encrypted_cleartext.pdf")
   @html_escaping_pdf Path.join(@fixtures, "html_escaping.pdf")
   @actualtext_pdf Path.join(@fixtures, "actualtext.pdf")
   @rotation_pdf Path.join(@fixtures, "rotation.pdf")
+  @running_rotated_pdf Path.join(@fixtures, "running_rotated.pdf")
   @rotated_run_pdf Path.join(@fixtures, "rotated_run.pdf")
   @inherited_boxes_pdf Path.join(@fixtures, "inherited_boxes.pdf")
   @cropped_text_pdf Path.join(@fixtures, "cropped_text.pdf")
@@ -199,7 +197,7 @@ defmodule PdfElixide.UpstreamDriftTest do
     test "a region query still does not silently relax the config", %{doc: doc} do
       [table] = Document.tables!(doc, @ruleless)
 
-      assert Document.tables!(doc, @ruleless, region: table.bbox, preset: :strict) == []
+      assert Document.tables!(doc, @ruleless, region: table.bbox, min_table_cells: 999) == []
       assert length(Document.tables!(doc, @ruleless, region: table.bbox)) == 1
     end
   end
@@ -362,12 +360,6 @@ defmodule PdfElixide.UpstreamDriftTest do
   end
 
   describe "PDF text-string decoding" do
-    test "a BOM-less buffer that is valid UTF-8 still decodes as UTF-8" do
-      doc = open(@metadata_encodings_pdf)
-
-      # The bytes decode to "Créateur" as UTF-8 and "CrÃ©ateur" otherwise.
-      assert Document.metadata!(doc).creator == "Créateur"
-    end
   end
 
   describe "a wrong password is not an upstream error" do
@@ -382,13 +374,6 @@ defmodule PdfElixide.UpstreamDriftTest do
   end
 
   describe "has_text_layer on a document that cannot be decrypted" do
-    test "answers true where text/1 answers empty" do
-      doc = open(@encrypted_pdf)
-
-      assert {:ok, true} = Page.has_text_layer(Document.page!(doc, 0))
-      assert {:ok, ""} = Document.text(doc, 0)
-    end
-
     test "answers true once authenticated too, for the ordinary reason" do
       doc = open(@encrypted_pdf, password: "secret")
 
@@ -436,21 +421,22 @@ defmodule PdfElixide.UpstreamDriftTest do
   end
 
   describe "competing /ActualText scopes" do
-    test "a repeat span extraction of one page loses MC-scope precedence" do
+    test "repeated span extractions of one page lose MC-scope precedence" do
       doc = open(@actualtext_pdf)
 
+      assert texts(Document.spans!(doc, 0)) == ["INLINE"]
       assert texts(Document.spans!(doc, 0)) == ["INLINE"]
       assert texts(Document.spans!(doc, 0)) == ["ANCESTOR"]
     end
 
-    test "an earlier span extraction changes a later text extraction" do
+    test "earlier span extractions change a later text extraction" do
       untouched = open(@actualtext_pdf)
       assert Document.text!(untouched, 0) == "INLINE"
       assert Document.text!(untouched, 0) == "INLINE"
 
-      poisoned = open(@actualtext_pdf)
-      assert texts(Document.spans!(poisoned, 0)) == ["INLINE"]
-      assert Document.text!(poisoned, 0) == "ANCESTOR"
+      doc = open(@actualtext_pdf)
+      for _ <- 1..3, do: Document.spans!(doc, 0)
+      assert Document.text!(doc, 0) == "ANCESTOR"
     end
   end
 
@@ -470,41 +456,39 @@ defmodule PdfElixide.UpstreamDriftTest do
       assert origins(Document.text_lines!(doc, @rotate_90)) == [origin(span)]
     end
 
-    test "a 180-degree page mirrors words and lines but not spans or chars",
-         %{doc: doc} do
-      # The page is 612 x 792 and the text is drawn at (72, 720) with a height
-      # of 24, so the mirrored origin is (612 - 72 - width, 792 - 720 - 24).
-      # The x is compared with a delta because the mirror is computed in f32
-      # upstream and the expectation here in f64.
-      assert [%{bbox: %{x: 72.0, y: 720.0, width: width}} = span] =
-               Document.spans!(doc, @rotate_180)
+    test "a 180-degree page whose text is upright as drawn stays raw", %{doc: doc} do
+      assert [span] = Document.spans!(doc, @rotate_180)
+      assert origin(span) == {72.0, 720.0}
+      assert [%{page_rotation: 0} = word | _] = Document.words!(doc, @rotate_180)
+      assert origin(word) == origin(span)
+      assert origins(Document.text_lines!(doc, @rotate_180)) == [origin(span)]
 
-      assert Document.chars!(doc, @rotate_180) |> hd() |> origin() == {72.0, 720.0}
+      assert [%{spans: [%{page_rotation: 0}]} = match] =
+               Document.search!(doc, span.text, @rotate_180)
 
-      mirrored_x = 612.0 - 72.0 - width
-
-      assert [{line_x, 48.0}] = origins(Document.text_lines!(doc, @rotate_180))
-      assert_in_delta line_x, mirrored_x, 0.001
-
-      assert [{first_word_x, 48.0} | _] = origins(Document.words!(doc, @rotate_180))
-      assert_in_delta first_word_x, mirrored_x, 0.001
-
-      refute origins(Document.text_lines!(doc, @rotate_180)) == [origin(span)]
+      assert origin(match) == origin(span)
     end
 
-    test "a search match is mapped, like words, and unlike the span it sits in",
-         %{doc: doc} do
-      assert [%{bbox: %{x: 72.0, y: 720.0}} = span] = Document.spans!(doc, @rotate_180)
-      assert [match] = Document.search!(doc, span.text, @rotate_180)
+    test "a 180-degree page drawn upside down is mapped, all but its spans" do
+      doc = open(@running_rotated_pdf)
+      box = Page.media_box!(Document.page!(doc, 0))
+      span = Document.spans!(doc, 0) |> Enum.find(&(&1.text == "Internal use"))
+      mapped = Rect.to_display_frame(span.page_bbox, 180, box)
 
-      assert origin(match) == origins(Document.words!(doc, @rotate_180)) |> hd()
-      refute origin(match) == origin(span)
+      assert span.page_rotation == 0
 
-      # The control: on the 90-degree page nothing is mapped, so search agrees
-      # with `spans` again.
-      assert [span_90] = Document.spans!(doc, @rotate_90)
-      assert [match_90] = Document.search!(doc, span_90.text, @rotate_90)
-      assert origin(match_90) == origin(span_90)
+      assert [%{bbox: bbox, spans: [%{page_rotation: 180}]}] =
+               Document.search!(doc, "Internal use", 0)
+
+      assert_same(bbox, mapped)
+
+      line = Document.text_lines!(doc, 0) |> Enum.find(&(&1.text == "Internal use"))
+      assert_same(line.bbox, mapped)
+      assert Enum.all?(line.words, &(&1.page_rotation == 180))
+
+      char = Document.chars!(doc, 0) |> Enum.find(&(&1.text == "I"))
+      assert_in_delta char.bbox.x, mapped.x, 0.001
+      assert_in_delta char.bbox.y, mapped.y, 0.001
     end
 
     for {page, rotation} <- [{0, 90}, {1, 270}] do
@@ -525,9 +509,11 @@ defmodule PdfElixide.UpstreamDriftTest do
 
         words = Document.words!(doc, page)
         assert level_word = Enum.find(words, &(&1.text == "Level"))
-        assert {origin(level_word), level_word.rotation} == {origin(level), 0.0}
+        assert {origin(level_word), level_word.page_rotation} == {origin(level), 0}
 
-        assert %{rotation: 90.0} = sideways_word = Enum.find(words, &(&1.text == "Sideways"))
+        assert %{rotation: 90.0, page_rotation: ^rotation} =
+                 sideways_word = Enum.find(words, &(&1.text == "Sideways"))
+
         # A rotated word preserves glyph advances, so only origin and height agree.
         assert_in_delta sideways_word.bbox.x, mapped.x, 0.001
         assert_in_delta sideways_word.bbox.y, mapped.y, 0.001
@@ -542,7 +528,7 @@ defmodule PdfElixide.UpstreamDriftTest do
         chars = Document.chars!(doc, page)
         assert Enum.find(chars, &(&1.text == "L")).rotation == 0.0
         assert sideways_char = Enum.find(chars, &(&1.text == "S"))
-        assert origin(sideways_char) == origin(sideways)
+        assert origin(sideways_char) == origin(%{bbox: sideways.page_bbox})
         assert_in_delta sideways_char.rotation, 90.0, 0.001
       end
     end
@@ -555,8 +541,8 @@ defmodule PdfElixide.UpstreamDriftTest do
       assert [%SearchMatch{spans: [first, second]} = match] =
                Document.search!(doc, "Level Sideways", 0)
 
-      assert {first.text, first.rotation, first.bbox} == {"Level", 0.0, level.bbox}
-      assert {second.text, second.rotation} == {"Sideways", 90.0}
+      assert {first.text, first.page_rotation, first.bbox} == {"Level", 0, level.bbox}
+      assert {second.text, second.page_rotation} == {"Sideways", 90}
       assert_same(second.bbox, Rect.to_display_frame(sideways.bbox, 90, box))
 
       # The union covers one raw box and one mapped box, so it is in neither
@@ -588,7 +574,7 @@ defmodule PdfElixide.UpstreamDriftTest do
   describe "text search" do
     setup do: %{doc: open(@search_pdf)}
 
-    test "a match's boxes cover whole spans, not the matched characters",
+    test "a match's box covers the matched characters, its spans whole runs",
          %{doc: doc} do
       # The one-word query occupies only part of a span wider than 200pt.
       assert [span] = Document.spans!(doc, 0) |> Enum.filter(&(&1.text =~ "Widgets"))
@@ -596,8 +582,8 @@ defmodule PdfElixide.UpstreamDriftTest do
 
       assert [%{bbox: matched}] = match.spans
       assert matched == span.bbox
-      assert match.bbox == span.bbox
-      assert span.bbox.width > 200.0
+      assert match.bbox.x > span.bbox.x
+      assert match.bbox.width < span.bbox.width
     end
 
     test "spans are joined with a space, so a match can cross a line",
@@ -670,21 +656,21 @@ defmodule PdfElixide.UpstreamDriftTest do
     end
 
     # chars/2 does not share that boundary.
-    test "chars/2 still reports the cropped-away glyphs" do
+    test "chars/2 omits the cropped-away glyphs too" do
       doc = open(@cropped_text_pdf)
       text = Document.chars!(doc, 0) |> Enum.map_join(& &1.text)
 
-      assert text =~ "Slugline"
+      refute text =~ "Slugline"
       assert text =~ "Visible"
     end
   end
 
   describe "what a render does with a page box it cannot read" do
-    test "an unreadable /MediaBox renders at US Letter instead of failing" do
+    test "a missing /MediaBox renders at US Letter" do
       doc = open(@media_box_pdf)
       boxless = Document.page!(doc, doc.page_count - 1)
 
-      assert {:error, %Error{reason: :invalid_pdf}} = Page.media_box(boxless)
+      assert %Rect{width: 612.0, height: 792.0} = Page.media_box!(boxless)
 
       rendered = Page.render!(boxless, dpi: 72)
       assert {rendered.width, rendered.height} == {612, 792}
@@ -703,26 +689,26 @@ defmodule PdfElixide.UpstreamDriftTest do
   describe "the three readers of a malformed /CropBox" do
     # `crop_box.pdf` page 5 is `/CropBox [0 0 100]` on a 612x792 medium: three
     # elements where four are wanted.
-    test "a short array: the crop box is refused and the raster keeps 100 pt" do
+    test "a short array: the crop box is refused and the raster covers the sheet" do
       page = Document.page!(open(@crop_box_pdf), 5)
 
       assert {:error, %Error{reason: :invalid_pdf}} = Page.crop_box(page)
       assert %Rect{width: 612.0, height: 792.0} = Page.visible_box!(page)
 
       rendered = Page.render!(page, dpi: 72)
-      assert {rendered.width, rendered.height} == {100, 792}
+      assert {rendered.width, rendered.height} == {612, 792}
     end
 
     # `crop_box_fallbacks.pdf` page 3 is `/CropBox [0 0 /Bad 100]` on the same
     # medium: the count is right, so nothing refuses it.
-    test "a non-numeric element: nothing refuses it and all three differ" do
+    test "a non-numeric element: only crop_box/1 reads it" do
       page = Document.page!(open(@crop_box_fallbacks_pdf), 3)
 
       assert %Rect{x: +0.0, y: +0.0, width: +0.0, height: 100.0} = Page.crop_box!(page)
       assert %Rect{width: 612.0, height: 792.0} = Page.visible_box!(page)
 
       rendered = Page.render!(page, dpi: 72)
-      assert {rendered.width, rendered.height} == {612, 100}
+      assert {rendered.width, rendered.height} == {612, 792}
     end
 
     # A well-formed box is the control: there the three agree.
@@ -738,7 +724,7 @@ defmodule PdfElixide.UpstreamDriftTest do
   end
 
   describe "layer visibility on a render and on extracted text" do
-    test "a group marked off by default is unpainted but still extracted" do
+    test "a group marked off by default is neither painted nor extracted" do
       doc = open(@render_layers_pdf)
       rendered = Document.render!(doc, 0, dpi: 72, format: :rgba8)
 
@@ -747,7 +733,7 @@ defmodule PdfElixide.UpstreamDriftTest do
       assert {0, 0, 0, 255} = pixel(rendered, 50, 30)
 
       text = Document.text!(doc, 0)
-      assert text =~ "Hidden"
+      refute text =~ "Hidden"
       assert text =~ "Shown"
     end
 
@@ -866,7 +852,7 @@ defmodule PdfElixide.UpstreamDriftTest do
   end
 
   describe "what path extraction reports of a dashed stroke" do
-    test "the dash pattern is written but not read back" do
+    test "the dash pattern is read back" do
       pdf =
         Builder.new()
         |> Builder.line({72, 600}, {540, 600}, dash_pattern: {[3, 2], 1})
@@ -876,27 +862,7 @@ defmodule PdfElixide.UpstreamDriftTest do
       on_exit(fn -> Document.close(doc) end)
 
       assert pdf =~ "[3 2] 1 d\n"
-      assert [%{dash_pattern: nil}] = Document.paths!(doc)
-    end
-  end
-
-  describe "how a render matches a font the page does not embed" do
-    test "bold Helvetica still renders in the same face as bold Courier" do
-      [helvetica, courier] =
-        for font <- [:helvetica, :courier] do
-          pdf =
-            Builder.new(font: font)
-            |> Builder.text_at({72, 600}, [{"R", bold: true}], font_size: 48)
-            |> Builder.to_binary!()
-
-          doc = Document.from_binary!(pdf)
-          on_exit(fn -> Document.close(doc) end)
-          Document.render!(doc, 0, dpi: 72, format: :rgba8)
-        end
-
-      # A single glyph at one origin, so the two fonts' widths cannot move it.
-      assert helvetica.data =~ <<0, 0, 0, 255>>
-      assert helvetica.data == courier.data
+      assert [%{dash_pattern: {[3.0, 2.0], 1.0}}] = Document.paths!(doc)
     end
   end
 
@@ -943,11 +909,11 @@ defmodule PdfElixide.UpstreamDriftTest do
 
   describe "what a deleted page leaves in the saved file" do
     # Compression would make the orphaned content stream impossible to grep.
-    test "the page is gone from the tree and its bytes are still in the file" do
+    test "keep_pages/2 drops a page from the tree and leaves its bytes in the file" do
       editor = Editor.open!(@sample_pdf)
       on_exit(fn -> Editor.close(editor) end)
 
-      Editor.delete_page!(editor, 1)
+      Editor.keep_pages!(editor, [0, 2])
       bytes = Editor.to_binary!(editor, compress: false, garbage_collect: true)
 
       doc = Document.from_binary!(bytes)
@@ -957,20 +923,7 @@ defmodule PdfElixide.UpstreamDriftTest do
       refute doc |> Enum.map_join(&Page.text!/1) |> String.contains?("Page Two")
 
       assert String.contains?(bytes, "Page Two"),
-             "the deleted page's content stream was dropped, so deletion now redacts"
-    end
-
-    test "a document emptied of pages reopens claiming it still has them" do
-      editor = Editor.open!(@sample_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      for _ <- 1..3, do: Editor.delete_page!(editor, 0)
-      assert Editor.page_count!(editor) == 0
-
-      doc = Document.from_binary!(Editor.to_binary!(editor))
-      on_exit(fn -> Document.close(doc) end)
-
-      assert Document.page_count!(doc) == 3
+             "the dropped page's content stream is gone"
     end
   end
 
@@ -1043,7 +996,7 @@ defmodule PdfElixide.UpstreamDriftTest do
 
       doc = open(path)
 
-      assert %Document.Metadata{title: "Updated", author: "Jane Doe", trapped: nil} =
+      assert %Document.Metadata{title: "Updated", author: "Jane Doe", trapped: "True"} =
                Document.metadata!(doc),
              "the incremental writer no longer carries /Info"
     end
@@ -1112,30 +1065,28 @@ defmodule PdfElixide.UpstreamDriftTest do
       assert Editor.to_binary!(editor, compress: false) =~ "/V null"
     end
 
-    # `/V` is copied verbatim into `/AS`, where §12.5.5 requires a name.
-    test "a bare string on a button is copied into /AS as a string" do
+    test "a string on a button is written as a name" do
       editor = Editor.open!(@form_pdf)
       on_exit(fn -> Editor.close(editor) end)
 
       Form.put_value!(editor, "subscribe", "Export1")
 
-      assert Editor.to_binary!(editor, compress: false) =~ "/AS (Export1)"
+      bytes = Editor.to_binary!(editor, compress: false)
+
+      assert bytes =~ "/V /Export1"
+      refute bytes =~ "(Export1)"
     end
   end
 
   describe "how a form-data export encodes a value outside ASCII" do
-    test "FDF writes it as raw UTF-8 inside a PDF literal string" do
+    test "FDF writes it PDFDocEncoded" do
       editor = Editor.open!(@form_pdf)
       on_exit(fn -> Editor.close(editor) end)
 
       Form.put_value!(editor, "full_name", "Café")
       fdf = Form.export!(editor, :fdf)
 
-      # `(Caf` + the UTF-8 encoding of é + `)`. A conforming reader decodes a
-      # literal string as PDFDocEncoded, so those two bytes render as `Ã©`.
-      assert fdf =~ <<0x28, "Caf", 0xC3, 0xA9, 0x29>>
-      refute fdf =~ <<0xE9>>
-      refute fdf =~ "FEFF"
+      assert fdf =~ "<436166E9>"
     end
 
     test "the same value written into the PDF itself is encoded conformantly" do
@@ -1155,7 +1106,7 @@ defmodule PdfElixide.UpstreamDriftTest do
       Form.put_value!(editor, "full_name", "Привет")
 
       assert Editor.to_binary!(editor, compress: false) =~ "/V <FEFF041F"
-      assert Form.export!(editor, :fdf) =~ <<0xD0, 0x9F>>
+      assert Form.export!(editor, :fdf) =~ "<FEFF041F"
     end
 
     test "XFDF carries it correctly, being UTF-8 XML" do
@@ -1175,12 +1126,10 @@ defmodule PdfElixide.UpstreamDriftTest do
       fields = Form.fields!(doc)
       values = Map.new(fields, &{&1.name, &1.value})
 
-      # The pair is the point: the two values are the same term. The fixture
-      # carries no `/AP`, so `:on_states` is empty too and nothing in either
-      # struct says which name the file spells.
+      # The fixture carries no `/AP`, so nothing says which name a box spells.
       assert values["on"] == true
       assert values["yes"] == true
-      assert values["no"] == false
+      assert values["no"] == "No"
       assert Enum.all?(fields, &(&1.on_states == []))
 
       assert values["custom"] == "Export1"
@@ -1194,7 +1143,7 @@ defmodule PdfElixide.UpstreamDriftTest do
       assert fdf =~ "/T (on) /V /Yes"
       assert fdf =~ "/T (yes) /V /Yes"
 
-      assert fdf =~ "/T (no) /V /Off"
+      assert fdf =~ "/T (no) /V /No"
       assert fdf =~ "/T (custom) /V /Export1"
     end
 
@@ -1230,103 +1179,19 @@ defmodule PdfElixide.UpstreamDriftTest do
   end
 
   describe "redaction" do
-    # A page carrying both overlays paints the redaction box on top. No fixture
-    # here can show the flatten case: nothing has both a /Redact annotation and
-    # a widget appearance.
-    test "the redaction overlay is drawn above a whiteout on the same page" do
-      editor = Editor.open!(@redact_pdf)
-      on_exit(fn -> Editor.close(editor) end)
+    test "a whiteout is drawn above the redaction overlay on the same page" do
+      page = %PdfElixide.Geometry.Rect{x: 0.0, y: 0.0, width: 612.0, height: 792.0}
+      red = %PdfElixide.Color.RGB{r: 1.0, g: 0.0, b: 0.0}
+      white = %PdfElixide.Color.RGB{r: 1.0, g: 1.0, b: 1.0}
 
-      editor
-      |> Editor.erase_region!(0, %PdfElixide.Geometry.Rect{
-        x: 0.0,
-        y: 0.0,
-        width: 612.0,
-        height: 792.0
-      })
-      |> Editor.mark_redactions!(0)
+      for redact <- [& &1, &tap(&1, fn editor -> Editor.apply_redactions!(editor) end)] do
+        editor = Editor.open!(@redact_pdf)
+        on_exit(fn -> Editor.close(editor) end)
 
-      assert editor |> Editor.to_binary!(compress: false) |> PdfElixide.ContentOrder.page0() ==
-               [:original, :whiteout, :redaction],
-             "upstream now splices the redaction overlay before the erase overlay"
-    end
+        editor |> Editor.erase_region!(0, page) |> Editor.mark_redactions!(0) |> redact.()
 
-    # A destructive pass replaces the page contents rather than appending, so an
-    # overlay spliced before it is dropped from the page.
-    test "a destructive pass drops the whiteout an erase queued on the same page" do
-      editor = Editor.open!(@redact_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      editor
-      |> Editor.erase_region!(0, %PdfElixide.Geometry.Rect{
-        x: 0.0,
-        y: 0.0,
-        width: 612.0,
-        height: 792.0
-      })
-      |> Editor.mark_redactions!(0)
-
-      # The control: without the pass the whiteout is drawn, so a disappearance
-      # below cannot be the erase never having been recorded.
-      assert %PdfElixide.Color.RGB{r: 1.0, g: 1.0, b: 1.0} in page0_fills(editor)
-
-      Editor.apply_redactions!(editor)
-
-      fills = page0_fills(editor)
-
-      refute %PdfElixide.Color.RGB{r: 1.0, g: 1.0, b: 1.0} in fills,
-             "upstream now carries an erase overlay onto a destructively redacted page"
-
-      # Non-vacuity: the page still has the redaction blocks, so the whiteout is
-      # missing rather than the whole overlay set.
-      assert %PdfElixide.Color.RGB{r: 1.0, g: 0.0, b: 0.0} in fills
-    end
-
-    # A /Redact annotation's /Rect stands in for its quadrilaterals, and the
-    # pass removes text alone — so an image under a region is covered by the
-    # overlay and left in the file.
-    test "a destructive pass still leaves an image a region covers" do
-      doc = Document.open!(@image_pdf)
-      [image] = Document.images!(doc)
-      original = Image.to_binary!(image, format: :png)
-      Document.close(doc)
-
-      editor = Editor.open!(@image_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      # The whole page, so nothing survives on a geometric technicality.
-      Editor.add_redaction!(editor, 0, %PdfElixide.Geometry.Rect{
-        x: 0.0,
-        y: 0.0,
-        width: 612.0,
-        height: 792.0
-      })
-
-      assert %PdfElixide.RedactionReport{regions: 1} = Editor.apply_redactions!(editor)
-
-      written = Document.from_binary!(Editor.to_binary!(editor))
-      on_exit(fn -> Document.close(written) end)
-
-      assert [survivor] = Document.images!(written),
-             "upstream now removes an image a redaction region covers"
-
-      assert Image.to_binary!(survivor, format: :png) == original,
-             "upstream now overwrites the pixels a redaction region covers"
-    end
-
-    test "a redaction annotation still loses its quadrilaterals" do
-      doc = open(@redact_pdf)
-
-      quadded = doc |> Document.annotations!(0) |> Enum.at(1)
-
-      assert quadded.subtype == :redact
-      assert quadded.quad_points == nil, "upstream now parses /QuadPoints on a /Redact annotation"
-
-      editor = Editor.open!(@redact_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert Editor.redaction_count!(editor, 0) == 2,
-             "upstream now counts a redaction annotation's quadrilaterals separately"
+        assert page0_fills(editor) == [red, white]
+      end
     end
 
     # Marking a page is not what drops its `/Annots`. `annotations.pdf` has
@@ -1351,27 +1216,6 @@ defmodule PdfElixide.UpstreamDriftTest do
                :highlight
              ],
              "upstream now removes annotations from a page it did not redact"
-    end
-
-    # The `/Annots` wipe leaves every annotation reachable from the source
-    # trailer, so the garbage collection keeps them: redaction unlinks them
-    # rather than erasing them.
-    test "a redacted page's annotation objects survive in the bytes" do
-      editor = Editor.open!(@redact_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      Editor.mark_redactions!(editor, 0)
-      Editor.apply_redactions!(editor)
-
-      bytes = Editor.to_binary!(editor, compress: false)
-
-      # Non-vacuity: the page really did lose its `/Annots` entry.
-      written = Document.from_binary!(bytes)
-      on_exit(fn -> Document.close(written) end)
-      assert Document.annotations!(written, 0) == []
-
-      assert :binary.match(bytes, "example.com") != :nomatch,
-             "upstream now garbage-collects an unlinked annotation"
     end
   end
 
@@ -1424,34 +1268,18 @@ defmodule PdfElixide.UpstreamDriftTest do
       assert [_ | _] = Editor.flatten_warnings!(editor)
     end
 
-    test "a filled Latin-1 value flattens as UTF-8 bytes, reported by name only" do
-      flattened = fn value ->
-        editor = Editor.open!(@flatten_pdf)
-        on_exit(fn -> Editor.close(editor) end)
+    test "a filled Latin-1 value flattens as written" do
+      editor = Editor.open!(@flatten_pdf)
+      on_exit(fn -> Editor.close(editor) end)
 
-        bytes =
-          editor
-          |> Form.put_value!("full_name", value)
-          |> Form.flatten!()
-          |> Editor.to_binary!(compress: false)
+      flattened = editor |> Form.put_value!("full_name", "café") |> Form.flatten!()
+      doc = flattened |> Editor.to_binary!() |> Document.from_binary!()
+      on_exit(fn -> Document.close(doc) end)
 
-        {bytes, Editor.flatten_warnings!(editor)}
-      end
-
-      {ascii, ascii_warnings} = flattened.("cafe")
-      {latin1, latin1_warnings} = flattened.("café")
-
-      assert ascii =~ "(cafe) Tj"
-      assert latin1 =~ "(caf\xC3\xA9) Tj"
-
-      assert latin1_warnings ==
-               ascii_warnings ++
-                 [
-                   "field 'full_name' holds non-ASCII text, which flattening does not draw as written"
-                 ]
+      assert Document.text!(doc, 0) =~ "café"
     end
 
-    test "warnings accumulate across writes rather than being cleared" do
+    test "each full write starts the warnings over" do
       editor = Editor.open!(@flatten_pdf)
       on_exit(fn -> Editor.close(editor) end)
 
@@ -1461,21 +1289,29 @@ defmodule PdfElixide.UpstreamDriftTest do
 
       Editor.to_binary!(editor)
 
-      assert Editor.flatten_warnings!(editor) == first ++ first
+      assert Editor.flatten_warnings!(editor) == first
     end
 
     # The signature dictionary survives even when the catalog no longer links it.
     test "the whole-document flatten unhooks a signature field, the per-page one keeps it" do
       whole = Editor.open!(@signature_pdf)
       on_exit(fn -> Editor.close(whole) end)
-      bytes = whole |> Form.flatten!() |> Editor.to_binary!(compress: false)
+
+      bytes =
+        whole
+        |> Form.flatten!()
+        |> Editor.to_binary!(compress: false)
 
       assert bytes =~ "DEADBEEF"
       refute bytes =~ "/AcroForm"
 
       partial = Editor.open!(@signature_pdf)
       on_exit(fn -> Editor.close(partial) end)
-      bytes = partial |> Form.flatten!(0) |> Editor.to_binary!(compress: false)
+
+      bytes =
+        partial
+        |> Form.flatten!(0)
+        |> Editor.to_binary!(compress: false)
 
       assert bytes =~ "DEADBEEF"
       assert bytes =~ "/AcroForm"
@@ -1497,14 +1333,14 @@ defmodule PdfElixide.UpstreamDriftTest do
       assert only =~ "orphan"
     end
 
-    test "flattening annotations removes even the ones it could not draw" do
+    test "flattening annotations keeps widgets and the ones it could not draw" do
       editor = Editor.open!(@flatten_pdf)
       on_exit(fn -> Editor.close(editor) end)
 
       {:ok, bytes} = editor |> Editor.flatten_annotations!(0) |> Editor.to_binary()
       {:ok, doc} = Document.from_binary(bytes)
 
-      assert Document.annotations!(doc, 0) == []
+      assert Enum.map(Document.annotations!(doc, 0), & &1.subtype) == [:widget, :widget, :square]
       assert Editor.flatten_warnings!(editor) == []
     end
   end
@@ -1716,14 +1552,10 @@ defmodule PdfElixide.UpstreamDriftTest do
       recorded = Document.structured_warnings!(doc) ++ Logging.structured_warnings()
 
       assert [%Warning{category: :eof_premature} | _] = Document.structured_warnings!(doc)
-      assert Enum.all?(recorded, &is_nil(&1.page))
-    end
 
-    test "a page that resolves through neither lookup records nothing on its document" do
-      doc = open(@broken_page_pdf)
-
-      assert {:ok, _} = Document.text(doc, on_page_error: :skip)
-      assert Document.structured_warnings!(doc) == []
+      assert recorded
+             |> Enum.filter(&(&1.category == :eof_premature))
+             |> Enum.all?(&is_nil(&1.page))
     end
   end
 
@@ -1853,118 +1685,14 @@ defmodule PdfElixide.UpstreamDriftTest do
   end
 
   describe "round-tripping a :flow DOCX whose last page has no text" do
-    test "still loses that page and keeps the blank pages before it" do
+    test "keeps every page" do
       source = open(Path.join(@fixtures, "text_layer.pdf"))
       assert [1, 2, 4] = for(i <- 0..4, Document.text!(source, i) =~ ~r/\A\s*\z/, do: i)
 
       back = Document.from_binary!(Office.to_pdf!(Document.to_docx!(source, mode: :flow)))
       on_exit(fn -> Document.close(back) end)
 
-      assert back.page_count == 4
-    end
-  end
-
-  describe "converting to PDF/A" do
-    test "still drops the document information dictionary" do
-      editor = Editor.open!(Path.join(@fixtures, "metadata.pdf"))
-      on_exit(fn -> Editor.close(editor) end)
-      assert Editor.metadata!(editor).title == "Test Title"
-
-      Compliance.convert!(editor, :pdf_a_2b)
-
-      assert Editor.metadata!(editor).title == nil
-      assert Document.metadata!(Document.from_binary!(Editor.to_binary!(editor))).title == nil
-    end
-
-    test "a PDF/A report still ignores the level the document declares" do
-      editor = Editor.open!(Path.join(@fixtures, "sample.pdf"))
-      on_exit(fn -> Editor.close(editor) end)
-      Compliance.convert!(editor, :pdf_a_2b)
-      doc = Document.from_binary!(Editor.to_binary!(editor))
-
-      assert %{declared: :pdf_a_2b, compliant?: true} = Compliance.validate!(doc, :pdf_a_1b)
-    end
-
-    test "a written conversion still has no document identifier" do
-      editor = Editor.open!(Path.join(@fixtures, "sample.pdf"))
-      on_exit(fn -> Editor.close(editor) end)
-      Compliance.convert!(editor, :pdf_a_2b)
-      pdf = Editor.to_binary!(editor)
-
-      assert pdf =~ ~r{/Root\s+\d+\s+\d+\s+R}
-      refute pdf =~ ~r{/ID\s*\[}
-    end
-
-    test "a compressed write still filters the XMP metadata stream" do
-      editor = Editor.open!(Path.join(@fixtures, "sample.pdf"))
-      on_exit(fn -> Editor.close(editor) end)
-      Compliance.convert!(editor, :pdf_a_2b)
-
-      assert [dict] =
-               Regex.run(~r{<<[^>]*/Type\s*/Metadata[^>]*>>}, Editor.to_binary!(editor))
-
-      assert dict =~ "/Filter"
-    end
-
-    test "still compresses a declaration it adds to existing metadata" do
-      editor = Editor.open!(Path.join(@fixtures, "metadata.pdf"))
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert :added_pdfa_identification in Enum.map(
-               Compliance.convert!(editor, :pdf_a_2b).actions,
-               & &1.type
-             )
-
-      assert [dict] =
-               Regex.run(
-                 ~r{<<[^>]*/Type\s*/Metadata[^>]*>>},
-                 Editor.to_binary!(editor, compress: false)
-               )
-
-      assert dict =~ "/Filter"
-    end
-
-    test "still removes only the document's open script" do
-      builder =
-        Builder.new(scripts: [open: "o();"])
-        |> Builder.paragraph([{"x", link: {:script, "a();"}}])
-        |> Builder.page_scripts(open: "p();")
-        |> Builder.text_field("name", %Rect{x: 72.0, y: 600.0, width: 150.0, height: 20.0},
-          scripts: [validate: "v();"]
-        )
-
-      editor = Editor.from_builder!(builder)
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert :removed_javascript in Enum.map(
-               Compliance.convert!(editor, :pdf_a_2b).actions,
-               & &1.type
-             )
-
-      pdf = Editor.to_binary!(editor, compress: false)
-
-      refute pdf =~ "/OpenAction"
-      assert length(String.split(pdf, "/JavaScript")) - 1 == 3
-    end
-
-    test "keeps the document information dictionary when nothing needs converting" do
-      converted = Editor.open!(Path.join(@fixtures, "metadata.pdf"))
-      Compliance.convert!(converted, :pdf_a_2b)
-      titled = Editor.from_binary!(Editor.to_binary!(converted))
-      Editor.set_title!(titled, "Test Title")
-      editor = Editor.from_binary!(Editor.to_binary!(titled))
-
-      on_exit(fn ->
-        Enum.each([converted, titled, editor], &Editor.close/1)
-      end)
-
-      assert %{actions: [], report: %{compliant?: true}} =
-               Compliance.convert!(editor, :pdf_a_2b)
-
-      assert Editor.metadata!(editor).title == "Test Title"
-
-      assert Document.metadata!(Document.from_binary!(Editor.to_binary!(editor))).title ==
-               "Test Title"
+      assert back.page_count == 5
     end
   end
 
@@ -1977,41 +1705,6 @@ defmodule PdfElixide.UpstreamDriftTest do
 
     defp created_text(editor), do: editor |> created() |> Document.text!()
 
-    test "HTML keeps entities, h5 and h6 markers, and drops an attributed tag's formatting" do
-      doc =
-        ~s(<h1 class="x">Big</h1><p>a &amp; b</p><h6>six</h6>) |> Editor.from_html!() |> created()
-
-      text = Document.text!(doc)
-      assert text =~ "a &amp; b"
-      assert text =~ "###### six"
-
-      assert doc |> Document.chars!(0) |> Enum.find(&(&1.text == "B")) |> Map.fetch!(:font_size) ==
-               12.0
-    end
-
-    test "HTML drops everything between a bare < and the next >" do
-      text = "<p>1 < 2 and 3 > 2</p><p>kept</p>" |> Editor.from_html!() |> created_text()
-
-      assert text =~ ~r/1\s+2/
-      refute text =~ "and 3"
-      assert text =~ "kept"
-
-      refute "<p>before</p><p>a < b</p><p>after</p>" |> Editor.from_html!() |> created_text() =~
-               "after"
-    end
-
-    test "HTML keeps the text of title, style and script elements" do
-      html =
-        "<html><head><title>T1</title><style>p { color: red }</style></head>" <>
-          "<body><script>run()</script><p>body</p></body></html>"
-
-      text = html |> Editor.from_html!() |> created_text()
-
-      assert text =~ "T1"
-      assert text =~ "p { color: red }"
-      assert text =~ "run()"
-    end
-
     test "HTML text is laid out as Markdown" do
       text = "<p>- item</p><p>2 * 3 * 4</p>" |> Editor.from_html!() |> created_text()
 
@@ -2019,19 +1712,10 @@ defmodule PdfElixide.UpstreamDriftTest do
       refute text =~ "*"
     end
 
-    test "HTML sets ordered list items as bullets" do
-      assert "<ol><li>one</li></ol>" |> Editor.from_html!() |> created_text() =~ "• one"
-    end
+    test "HTML starts a heading that follows running text on its own line" do
+      text = "<p>lead<h2>Title</h2></p>" |> Editor.from_html!() |> created_text()
 
-    test "HTML recognizes a block tag only at the start of an unindented line" do
-      text =
-        "<ul>\n  <li>item</li>\n</ul>\n<p>lead<h2>Title</h2></p>"
-        |> Editor.from_html!()
-        |> created_text()
-
-      assert text =~ "- item"
-      refute text =~ "•"
-      assert text =~ "lead## Title"
+      assert text =~ ~r/lead\n+Title/
     end
 
     test "HTML keeps the source's line breaks inside a paragraph" do
@@ -2040,15 +1724,15 @@ defmodule PdfElixide.UpstreamDriftTest do
       assert doc |> Document.text_lines!(0) |> texts() == ["one", "two"]
     end
 
-    test "Markdown leaves numbered lists, links, deeper headings and indented bullets as source text" do
+    test "Markdown leaves indented bullets, rules and escapes as source text" do
       text =
-        "1. first\n\n[link](https://example.com)\n\n##### five\n\n- outer\n  - inner"
+        "~~struck~~\n\n---\n\n\\*escaped\n\n- outer\n  - inner"
         |> Editor.from_markdown!()
         |> created_text()
 
-      assert text =~ "1. first"
-      assert text =~ "[link](https://example.com)"
-      assert text =~ "##### five"
+      assert text =~ "~~struck~~"
+      assert text =~ "---"
+      assert text =~ "\\"
       assert text =~ "• outer"
       assert text =~ "- inner"
     end
@@ -2065,38 +1749,6 @@ defmodule PdfElixide.UpstreamDriftTest do
 
       assert italic?.("*it*")
       refute italic?.("*it* Ж")
-    end
-
-    test "Markdown does not wrap a line wider than the page" do
-      doc = String.duplicate("word ", 60) |> Editor.from_markdown!() |> created()
-
-      assert doc |> Document.text_lines!(0) |> length() == 1
-      assert doc |> Document.chars!(0) |> Enum.map(&elem(&1.origin, 0)) |> Enum.max() > 612.0
-    end
-
-    test "HTML drops every >, so a blockquote is not indented as a quote" do
-      q_x = fn editor ->
-        editor
-        |> created()
-        |> Document.chars!(0)
-        |> Enum.find(&(&1.text == "q"))
-        |> Map.fetch!(:origin)
-        |> elem(0)
-      end
-
-      assert q_x.(Editor.from_markdown!("> q")) >= 84.0
-      assert q_x.(Editor.from_html!("<blockquote>q</blockquote>")) < 84.0
-
-      text = "<p>3 > 2</p>" |> Editor.from_html!() |> created_text()
-      assert text =~ ~r/3\s+2/
-      refute text =~ ">"
-    end
-
-    test "Markdown prints over a page's first line after a run of blank lines" do
-      doc = "a\n\n\n\nb" |> Editor.from_markdown!(page_size: {300, 217}) |> created()
-
-      assert Document.page_count!(doc) == 1
-      assert [{_, y}, {_, y}] = doc |> Document.chars!(0) |> Enum.map(& &1.origin)
     end
 
     test "Markdown writes a character its Unicode font lacks as a glyph text cannot recover" do

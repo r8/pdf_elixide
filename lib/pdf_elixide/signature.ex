@@ -87,9 +87,10 @@ defmodule PdfElixide.Signature do
   arity that can report it.
 
     * `:b_b` — a CAdES baseline signature.
-    * `:b_t` — `:b_b` and the unsigned attribute that carries an RFC 3161
-      timestamp token, present beside the signature. The level reports its
-      presence and nothing more; `timestamp/1` opens it.
+    * `:b_t` — `:b_b` and an RFC 3161 timestamp token beside the signature that
+      was made over it and whose own signature verifies. Whether its authority
+      deserves trust is not judged. A token that cannot be checked does not
+      count.
     * `:b_lt` — `:b_t` and an entry filed under this signature in the document's
       security store: the entry's presence, whatever it holds. Reported by
       `pades_level/2` and `pades_level/3`, having been given that store;
@@ -103,13 +104,10 @@ defmodule PdfElixide.Signature do
     * `nil` — not a PAdES signature at all. The levels are defined for
       `:cades_detached` and describe nothing else.
 
-  The first three levels are structural rather than verification results: a
-  damaged signature whose timestamp cannot be found still reaches `:b_b`, a
-  `:b_t` timestamp attribute is reported present without being opened, and a
-  `:b_lt` store entry may itself be empty. `:b_lta` is the exception — the
-  archival timestamp is parsed, and its imprint is checked against the bytes it
-  covers — but even there the token's own signature is not verified and its
-  authority is trusted rather than established; `document_timestamp/1` is what
+  No level is a verification result: a damaged signature whose timestamp cannot
+  be found still reaches `:b_b`, and a `:b_lt` store entry may itself be empty.
+  For `:b_lta` the archival timestamp's imprint is checked against the bytes it
+  covers, but its own signature is not verified; `document_timestamp/1` is what
   reaches it. `verify/2` is what checks the signature itself, and no level
   implies anything about it.
   """
@@ -601,8 +599,8 @@ defmodule PdfElixide.Signature do
       PdfElixide.Signature.pades_level(signature, dss)
       #=> {:ok, :b_lt}
 
-  `:b_t` means the unsigned attribute that carries an RFC 3161 timestamp token
-  is present beside the signature value; `:b_b` means it is not. `:b_lt` adds
+  `:b_t` means a timestamp token made over this signature is present beside it
+  and verifies; `:b_b` means none does. `:b_lt` adds
   that `dss` carries an entry filed under this signature, which is where the
   material for judging it after its certificates expire would be kept.
 
@@ -612,7 +610,7 @@ defmodule PdfElixide.Signature do
   Capped at `:b_lt`: reach for `pades_level/3` when the document's bytes are at
   hand and `:b_lta` matters.
 
-  Nothing here is verified. See `t:pades_level/0` for the exact meaning and
+  The signature itself is not verified. See `t:pades_level/0` for the exact meaning and
   limitations of each answer, `timestamp/1` to read the timestamp,
   `verify_timestamp/2` to check its attachment,
   `PdfElixide.Signature.Timestamp.verify/1` to check its authenticity, and

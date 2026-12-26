@@ -47,8 +47,6 @@ mod split;
 mod structured;
 mod table;
 mod text_line;
-mod text_state;
-mod text_string;
 mod warnings;
 mod word;
 

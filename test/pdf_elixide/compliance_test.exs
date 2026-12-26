@@ -64,8 +64,8 @@ defmodule PdfElixide.ComplianceTest do
       assert %Issue{clause: "6.7.2", location: nil, page: nil, object: nil, wcag: nil} =
                Enum.find(report.errors, &(&1.code == "XMP-001"))
 
-      assert "WARN-007" in codes(report.warnings)
       assert Enum.all?(report.warnings, &is_nil(&1.clause))
+      assert [_ | _] = report.unchecked
     end
 
     test "PDF/UA findings carry a WCAG reference" do
@@ -74,7 +74,7 @@ defmodule PdfElixide.ComplianceTest do
       assert %Issue{wcag: "1.3.1", clause: "7.1"} =
                Enum.find(report.errors, &(&1.code == "UA-DOC-001"))
 
-      assert "WARN-007" in codes(report.warnings)
+      assert [_ | _] = report.unchecked
       refute "UA-DOC-001" in codes(Compliance.validate!(open(@tagged_pdf), :pdf_ua_1).errors)
     end
 
@@ -90,11 +90,8 @@ defmodule PdfElixide.ComplianceTest do
     end
 
     # `sample.pdf` inherits its `/MediaBox` from `/Pages`.
-    test "PDF/X reports an inherited MediaBox as missing" do
-      report = Compliance.validate!(open(@sample_pdf), :pdf_x_4)
-
-      assert [0, 1, 2] ==
-               for(%Issue{code: "XBOX-004", page: page} <- report.errors, do: page)
+    test "PDF/X accepts an inherited MediaBox" do
+      refute "XBOX-004" in codes(Compliance.validate!(open(@sample_pdf), :pdf_x_4).errors)
     end
 
     test "reports the level a document declares, whatever was requested" do

@@ -850,7 +850,7 @@ defmodule PdfElixide.SignatureTest do
                "rsa_pss_sha256" => {:ok, :valid},
                "rsa_pss_sha384" => {:ok, :valid},
                "rsa_pss_sha512" => {:ok, :valid},
-               "rsa_pss_saltlen" => {:ok, :invalid},
+               "rsa_pss_saltlen" => {:ok, :unknown},
                "rsa_pkcs1_sha384" => {:ok, :valid},
                "rsa_pkcs1_sha512" => {:ok, :valid},
                "ecdsa_p256" => {:ok, :valid},
@@ -869,7 +869,7 @@ defmodule PdfElixide.SignatureTest do
                "rsa_pss_sha256" => {:ok, :valid},
                "rsa_pss_sha384" => {:ok, :valid},
                "rsa_pss_sha512" => {:ok, :valid},
-               "rsa_pss_saltlen" => {:ok, :invalid},
+               "rsa_pss_saltlen" => {:ok, :unknown},
                "rsa_pkcs1_sha384" => {:ok, :valid},
                "rsa_pkcs1_sha512" => {:ok, :valid},
                "ecdsa_p256" => {:ok, :valid},
@@ -892,7 +892,7 @@ defmodule PdfElixide.SignatureTest do
                "rsa_pss_sha256" => {:ok, :invalid},
                "rsa_pss_sha384" => {:ok, :invalid},
                "rsa_pss_sha512" => {:ok, :invalid},
-               "rsa_pss_saltlen" => {:ok, :invalid},
+               "rsa_pss_saltlen" => {:ok, :unknown},
                "rsa_pkcs1_sha384" => {:ok, :invalid},
                "rsa_pkcs1_sha512" => {:ok, :invalid},
                "ecdsa_p256" => {:ok, :invalid},
@@ -1390,7 +1390,7 @@ defmodule PdfElixide.SignatureTest do
 
   describe "pades_level/2" do
     setup do
-      doc = open(@pades_lt_pdf)
+      doc = open(@pades_lta_pdf)
       {:ok, [b_lt]} = Signature.list(doc)
       {:ok, dss} = Signature.dss(doc)
       {:ok, [b_t]} = Signature.list(open(@pades_t_pdf))
@@ -1401,6 +1401,14 @@ defmodule PdfElixide.SignatureTest do
       assert Signature.pades_level(b_lt, dss) == {:ok, :b_lt}
       assert Signature.pades_level(b_lt, nil) == {:ok, :b_t}
       assert Signature.pades_level(b_lt) == {:ok, :b_t}
+    end
+
+    # The fixture's timestamp attribute holds bytes that are not a token.
+    test "a timestamp that cannot be checked lifts nothing" do
+      doc = open(@pades_lt_pdf)
+      {:ok, [signature]} = Signature.list(doc)
+
+      assert Signature.pades_level(signature, Signature.dss!(doc)) == {:ok, :b_b}
     end
 
     # The store is real but its one /VRI entry is keyed on another signature, so
@@ -1437,7 +1445,7 @@ defmodule PdfElixide.SignatureTest do
     end
 
     test "keeps answering after the document is closed" do
-      doc = Document.open!(@pades_lt_pdf)
+      doc = Document.open!(@pades_lta_pdf)
       {:ok, [signature]} = Signature.list(doc)
       {:ok, dss} = Signature.dss(doc)
       :ok = Document.close(doc)

@@ -80,23 +80,49 @@ fn outline_item_to_nif(item: OutlineItem, depth: usize) -> Result<OutlineItemNif
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::sync::OnceLock;
+
+    use pdf_oxide::PdfDocument;
+
     use super::*;
 
+    // `OutlineItem` is `#[non_exhaustive]`, so an item starts from a parsed one.
+    pub(crate) fn item(
+        title: &str,
+        dest: Option<Destination>,
+        children: Vec<OutlineItem>,
+    ) -> OutlineItem {
+        static PARSED: OnceLock<OutlineItem> = OnceLock::new();
+
+        let mut item = PARSED
+            .get_or_init(|| {
+                let path = concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../test/fixtures/outline.pdf"
+                );
+                let doc = PdfDocument::open(path).expect("fixture opens");
+                let mut item = doc
+                    .get_outline()
+                    .expect("outline reads")
+                    .expect("fixture has an outline")
+                    .swap_remove(0);
+                item.children.clear();
+                item
+            })
+            .clone();
+        item.title = title.to_string();
+        item.dest = dest;
+        item.children = children;
+        item
+    }
+
     fn chain(levels: usize) -> OutlineItem {
-        (1..levels).fold(leaf(), |child, _| OutlineItem {
-            title: String::from("nested"),
-            dest: None,
-            children: vec![child],
-        })
+        (1..levels).fold(leaf(), |child, _| item("nested", None, vec![child]))
     }
 
     fn leaf() -> OutlineItem {
-        OutlineItem {
-            title: String::from("leaf"),
-            dest: Some(Destination::PageIndex(0)),
-            children: Vec::new(),
-        }
+        item("leaf", Some(Destination::PageIndex(0)), Vec::new())
     }
 
     fn depth_of(item: &OutlineItemNif) -> usize {

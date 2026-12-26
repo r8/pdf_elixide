@@ -5,12 +5,13 @@ use pdf_oxide::{
         FormField,
     },
     fdf::{FdfWriter, XfdfWriter},
+    PdfDocument,
 };
 use rustler::{NifResult, NifStruct, NifUnitEnum, NifUntaggedEnum};
 
 use crate::{
     error::to_nif_err,
-    form_tree::{ChoiceOptionNif, Resolved, ResolvedAttrs, Widget},
+    form_tree::{button_choices, ChoiceOptionNif, Resolved, Widget},
     geometry::{rect_from_corners, RectNif},
 };
 
@@ -64,9 +65,6 @@ impl From<&FormField> for FieldMeta {
         FieldMeta {
             widgets: Vec::new(),
             tooltip: field.tooltip.clone(),
-            // Converted here rather than through `FormFieldWrapper::bounds()`,
-            // which hands this corner array to a width/height constructor and
-            // so reports the far corner as the size.
             rect: field
                 .bounds
                 .map(|[x1, y1, x2, y2]| rect_from_corners(x1, y1, x2, y2)),
@@ -328,54 +326,17 @@ pub enum FieldNif {
     Unknown(UnknownFieldNif),
 }
 
-// Upstream's own list (`FormExtractor::parse_field_value`), which it applies
-// only when the `/FT` it read off the own dictionary already said `/Btn`.
-fn button_value_nif(name: String) -> FieldValueNif {
-    match name.as_str() {
-        "Yes" | "On" => FieldValueNif::Boolean(true),
-        "No" | "Off" => FieldValueNif::Boolean(false),
-        _ => FieldValueNif::Text(name),
-    }
-}
-
-// Upstream parses `/V` and `/DV` against the `/FT` it read off the own
-// dictionary, so a button typed only by an ancestor arrives with `/Yes` and
-// `/Off` still text. Gated on the own type because an own-typed button has had
-// both mapped already, and a text field's literal `"Yes"` must stay a string.
-fn remap_inherited_button_value(
-    field_type: &Option<FieldType>,
-    own_type: Option<&FieldType>,
-    value: Option<FieldValueNif>,
-) -> Option<FieldValueNif> {
-    match (field_type, value) {
-        (Some(FieldType::Button), Some(FieldValueNif::Text(text)))
-            if own_type != Some(&FieldType::Button) =>
-        {
-            Some(button_value_nif(text))
-        }
-        (_, value) => value,
-    }
-}
-
 // Drop signatures from reads here; inherited signature types are filtered by
 // `form_tree`, while the editor separately guards direct writes.
 fn field_nif(
     name: String,
-    own_type: Option<&FieldType>,
-    own_flags: Option<u32>,
+    field_type: Option<FieldType>,
+    flags: Option<u32>,
     value: Option<FieldValueNif>,
     meta: FieldMeta,
-    attrs: Option<ResolvedAttrs<'_>>,
+    options: Option<&[ChoiceOptionNif]>,
     on_states: Vec<String>,
 ) -> Option<FieldNif> {
-    // Refused whatever the walk resolved for this *name*: §12.7.3.2 requires
-    // fully qualified names to be unique and the walk answers with the first
-    // field of a name, so in a form breaking that rule a later `/Sig` row would
-    // otherwise inherit the first row's type and become fillable.
-    if own_type == Some(&FieldType::Signature) {
-        return None;
-    }
-
     let FieldMeta {
         widgets,
         tooltip,
@@ -384,30 +345,7 @@ fn field_nif(
         max_length,
         alignment,
     } = meta;
-
-    // The walk's reading wins outright for a field it reached, rejections
-    // included, so a declaration it dropped does not fall back to upstream's
-    // own. The source answers only for a field the walk never reached.
-    // Normalizing `/Q` after the choice keeps `/Q 7` reporting nil either way.
-    let (field_type, bits, options, max_length, alignment) = match attrs {
-        Some(attrs) => (
-            attrs.field_type,
-            attrs.flags.unwrap_or_default(),
-            attrs.options,
-            attrs.max_length,
-            alignment_nif(attrs.quadding),
-        ),
-        None => (
-            own_type.cloned(),
-            own_flags.unwrap_or_default(),
-            None,
-            max_length,
-            alignment,
-        ),
-    };
-
-    let value = remap_inherited_button_value(&field_type, own_type, value);
-    let default_value = remap_inherited_button_value(&field_type, own_type, default_value);
+    let bits = flags.unwrap_or_default();
 
     // Only the resolved button type gives appearance states field-value meaning.
     let widgets = match field_type {
@@ -488,7 +426,7 @@ fn field_nif(
 
 pub fn document_form_field_to_nif(
     field: FormField,
-    attrs: Option<ResolvedAttrs<'_>>,
+    options: Option<&[ChoiceOptionNif]>,
     on_states: &[String],
     widgets: Vec<WidgetNif>,
 ) -> Option<FieldNif> {
@@ -497,8 +435,6 @@ pub fn document_form_field_to_nif(
         widgets,
         ..FieldMeta::from(&field)
     };
-    // Destructured because `value` moves into the mapper while `field_type` is
-    // still borrowed by `field_nif`.
     let FormField {
         // `full_name`, not the partial `/T` `name`: it is the key
         // `set_form_field_value` matches on and the one the editor path
@@ -512,28 +448,22 @@ pub fn document_form_field_to_nif(
 
     field_nif(
         full_name,
-        Some(&field_type),
+        Some(field_type),
         flags,
         document_field_value_to_nif(value),
         meta,
-        attrs,
+        options,
         on_states.to_vec(),
     )
 }
 
-// Built on `is_writable` so editor reads list exactly the fields a write accepts.
-pub fn fillable(resolved: &Resolved, wrapper: &FormFieldWrapper) -> bool {
-    resolved.is_writable(wrapper.name()) && wrapper.field_type() != Some(&FieldType::Signature)
-}
-
 pub fn editor_form_field_to_nif(
     wrapper: FormFieldWrapper,
-    attrs: Option<ResolvedAttrs<'_>>,
+    options: Option<&[ChoiceOptionNif]>,
     on_states: &[String],
     widgets: Vec<WidgetNif>,
 ) -> Option<FieldNif> {
-    // Off the source `FormField`, not the wrapper's own accessors: `bounds()`
-    // misreads the `/Rect` corners as a size and `get_default_value()` discards
+    // Off the source `FormField`: the wrapper's `get_default_value()` discards
     // what it read. `original()` is `None` only for a field this binding never
     // creates, and an all-absent `FieldMeta` is the honest answer for one.
     let meta = FieldMeta {
@@ -543,11 +473,11 @@ pub fn editor_form_field_to_nif(
 
     field_nif(
         wrapper.name().to_string(),
-        wrapper.field_type(),
+        wrapper.field_type().cloned(),
         wrapper.flags(),
         editor_field_value_to_nif(wrapper.value()),
         meta,
-        attrs,
+        options,
         on_states.to_vec(),
     )
 }
@@ -579,18 +509,68 @@ pub fn set_value_from_nif(value: Option<FieldValueNif>) -> FormFieldValue {
     }
 }
 
+// Why a check box or radio group cannot take a value, or `None` when it can.
+pub fn button_refusal(
+    doc: &PdfDocument,
+    resolved: &Resolved,
+    name: &str,
+    value: &FieldValueNif,
+) -> Option<String> {
+    if !resolved.is_button(name) {
+        return None;
+    }
+
+    let choices = resolved
+        .object(name)
+        .map(|field| button_choices(doc, field))
+        .unwrap_or_default();
+
+    let states = resolved.on_states(name);
+    let exports = resolved.options(name).unwrap_or_default();
+
+    match value {
+        FieldValueNif::Boolean(true) if states.len() > 1 => Some(format!(
+            "has several on states ({}); name the one to select instead of true",
+            states.join(", ")
+        )),
+        FieldValueNif::Text(state)
+            if state != "Off"
+                && !states.is_empty()
+                && !states.contains(state)
+                && !exports.iter().any(|option| option.exports(state)) =>
+        {
+            Some(format!(
+                "has no on state {state:?}; it has {}",
+                states.join(", ")
+            ))
+        }
+        FieldValueNif::List(_) => Some("takes one value, not a list".to_string()),
+        FieldValueNif::Boolean(true) if choices.distinct().len() > 1 => Some(format!(
+            "has several on states ({}); name the one to select instead of true",
+            choices.distinct().join(", ")
+        )),
+        FieldValueNif::Text(state) if state != "Off" && !choices.takes(state) => Some(format!(
+            "cannot be set to {state:?}; it can be set to {}",
+            choices.distinct().join(", ")
+        )),
+        _ => None,
+    }
+}
+
 #[derive(NifUnitEnum, Debug)]
 pub enum FormDataFormatNif {
     Fdf,
     Xfdf,
 }
 
-// `Choice` originates from a `/V` name and must retain that type when exported.
-fn export_field_value(value: FormFieldValue) -> FieldValue {
+// `named` is whether a `Choice` is a `/V` name, as a button's is, rather than a
+// choice field's text.
+fn export_field_value(value: FormFieldValue, named: bool) -> FieldValue {
     match value {
         FormFieldValue::Text(s) => FieldValue::Text(s),
         FormFieldValue::Boolean(b) => FieldValue::Boolean(b),
-        FormFieldValue::Choice(s) => FieldValue::Name(s),
+        FormFieldValue::Choice(s) if named => FieldValue::Name(s),
+        FormFieldValue::Choice(s) => FieldValue::Text(s),
         FormFieldValue::MultiChoice(v) => FieldValue::Array(v),
         FormFieldValue::None => FieldValue::None,
     }
@@ -598,15 +578,10 @@ fn export_field_value(value: FormFieldValue) -> FieldValue {
 
 pub fn export_form_field(wrapper: FormFieldWrapper) -> Option<FormField> {
     let mut field = wrapper.original()?.clone();
-    field.value = export_field_value(wrapper.value());
+    let named = matches!(field.value, FieldValue::Name(_)) || field.field_type == FieldType::Button;
+    field.value = export_field_value(wrapper.value(), named);
 
     Some(field)
-}
-
-// Check both sources: the row catches duplicate names and `Resolved` catches an
-// inherited `/FT`.
-pub fn is_exportable(field: &FormField, resolved: &Resolved) -> bool {
-    field.field_type != FieldType::Signature && !resolved.is_signature(&field.full_name)
 }
 
 pub fn export_bytes(
@@ -639,8 +614,7 @@ pub fn export_bytes(
 #[cfg(test)]
 mod tests {
     use pdf_oxide::{
-        document::PdfDocument, editor::DocumentEditor, extractors::FormExtractor, geometry::Rect,
-        object::Object,
+        document::PdfDocument, editor::DocumentEditor, extractors::FormExtractor, object::Object,
     };
 
     use super::*;
@@ -667,25 +641,6 @@ mod tests {
 
     fn meta() -> FieldMeta {
         FieldMeta::default()
-    }
-
-    fn meta_with_default(value: FieldValueNif) -> FieldMeta {
-        FieldMeta {
-            default_value: Some(value),
-            ..FieldMeta::default()
-        }
-    }
-
-    // A field the walk did not reach, so the source's own reading answers.
-    fn unreached() -> Option<ResolvedAttrs<'static>> {
-        None
-    }
-
-    fn resolved_type(field_type: FieldType) -> Option<ResolvedAttrs<'static>> {
-        Some(ResolvedAttrs {
-            field_type: Some(field_type),
-            ..ResolvedAttrs::default()
-        })
     }
 
     fn every_field_value() -> Vec<FieldValue> {
@@ -728,11 +683,11 @@ mod tests {
         assert!(matches!(
             field_nif(
                 name(),
-                Some(&FieldType::Text),
+                Some(FieldType::Text),
                 None,
                 None,
                 meta(),
-                unreached(),
+                None,
                 Vec::new()
             ),
             Some(FieldNif::Text(_))
@@ -740,11 +695,11 @@ mod tests {
         assert!(matches!(
             field_nif(
                 name(),
-                Some(&FieldType::Button),
+                Some(FieldType::Button),
                 None,
                 None,
                 meta(),
-                unreached(),
+                None,
                 Vec::new()
             ),
             Some(FieldNif::Button(_))
@@ -752,22 +707,22 @@ mod tests {
         assert!(matches!(
             field_nif(
                 name(),
-                Some(&FieldType::Choice),
+                Some(FieldType::Choice),
                 None,
                 None,
                 meta(),
-                unreached(),
+                None,
                 Vec::new()
             ),
             Some(FieldNif::Choice(_))
         ));
         assert!(field_nif(
             name(),
-            Some(&FieldType::Signature),
+            Some(FieldType::Signature),
             None,
             None,
             meta(),
-            unreached(),
+            None,
             Vec::new()
         )
         .is_none());
@@ -778,14 +733,14 @@ mod tests {
         let empty = FieldType::Unknown(String::new());
         let named = FieldType::Unknown(String::from("Barcode"));
 
-        for field_type in [Some(&empty), None] {
+        for field_type in [Some(empty), None] {
             match field_nif(
                 name(),
-                field_type,
+                field_type.clone(),
                 None,
                 None,
                 meta(),
-                unreached(),
+                None,
                 Vec::new(),
             ) {
                 Some(FieldNif::Unknown(f)) => assert_eq!(f.raw_type, None, "{field_type:?}"),
@@ -793,116 +748,9 @@ mod tests {
             }
         }
 
-        match field_nif(
-            name(),
-            Some(&named),
-            None,
-            None,
-            meta(),
-            unreached(),
-            Vec::new(),
-        ) {
+        match field_nif(name(), Some(named), None, None, meta(), None, Vec::new()) {
             Some(FieldNif::Unknown(f)) => assert_eq!(f.raw_type.as_deref(), Some("Barcode")),
             other => panic!("expected Unknown, got {other:?}"),
-        }
-    }
-
-    // A field the walk reached is dispatched on what the walk resolved, not on
-    // the type upstream read off the own dictionary — which is `Unknown("")`
-    // for every field typed only by an ancestor.
-    #[test]
-    fn a_resolved_field_type_decides_the_struct_over_the_sources_own() {
-        let name = || String::from("f");
-        let own = FieldType::Unknown(String::new());
-
-        assert!(matches!(
-            field_nif(
-                name(),
-                Some(&own),
-                None,
-                None,
-                meta(),
-                resolved_type(FieldType::Choice),
-                Vec::new()
-            ),
-            Some(FieldNif::Choice(_))
-        ));
-        assert!(field_nif(
-            name(),
-            Some(&own),
-            None,
-            None,
-            meta(),
-            resolved_type(FieldType::Signature),
-            Vec::new()
-        )
-        .is_none());
-    }
-
-    // Each spelling is carried in `/V` and `/DV` at once, because upstream
-    // parses both against the own `/FT` and so loses both the same way.
-    #[test]
-    fn a_button_typed_by_inheritance_still_reports_boolean_values() {
-        let name = || String::from("f");
-        let own = FieldType::Unknown(String::new());
-        let text = |s: &str| FieldValueNif::Text(String::from(s));
-
-        for (spelling, expected) in [
-            ("Yes", FieldValueNif::Boolean(true)),
-            ("On", FieldValueNif::Boolean(true)),
-            ("No", FieldValueNif::Boolean(false)),
-            ("Off", FieldValueNif::Boolean(false)),
-            ("Choice1", FieldValueNif::Text(String::from("Choice1"))),
-        ] {
-            match field_nif(
-                name(),
-                Some(&own),
-                None,
-                Some(text(spelling)),
-                meta_with_default(text(spelling)),
-                resolved_type(FieldType::Button),
-                Vec::new(),
-            ) {
-                Some(FieldNif::Button(f)) => {
-                    assert_eq!(f.value, Some(expected), "{spelling}");
-                    assert_eq!(f.default_value, f.value, "{spelling}");
-                }
-                other => panic!("expected Button, got {other:?}"),
-            }
-        }
-
-        // Upstream typed this one itself, so only a genuine string reaches the
-        // remap.
-        match field_nif(
-            name(),
-            Some(&FieldType::Button),
-            None,
-            Some(text("Yes")),
-            meta_with_default(text("Yes")),
-            resolved_type(FieldType::Button),
-            Vec::new(),
-        ) {
-            Some(FieldNif::Button(f)) => {
-                assert_eq!(f.value, Some(text("Yes")));
-                assert_eq!(f.default_value, Some(text("Yes")));
-            }
-            other => panic!("expected Button, got {other:?}"),
-        }
-
-        match field_nif(
-            name(),
-            Some(&own),
-            None,
-            Some(text("Yes")),
-            meta_with_default(text("Yes")),
-            resolved_type(FieldType::Text),
-            Vec::new(),
-        ) {
-            Some(FieldNif::Text(f)) => {
-                assert_eq!(f.value, Some(text("Yes")));
-                assert_eq!(f.default_value, Some(text("Yes")));
-            }
-            other => panic!("expected Text, got {other:?}"),
         }
     }
 
@@ -1053,28 +901,6 @@ mod tests {
             TextKindNif::Multiline
         );
         assert_eq!(choice_kind_nif(field_flags::COMBO), ChoiceKindNif::ComboBox);
-    }
-
-    #[test]
-    fn upstream_still_reads_a_field_rect_as_a_size() {
-        let field = metadata_field("full_name");
-        let original = field.original().expect("read from the source document");
-
-        assert_eq!(original.bounds, Some([100.0, 700.0, 260.0, 720.0]));
-        assert_eq!(
-            field.bounds(),
-            Some(Rect::new(100.0, 700.0, 260.0, 720.0)),
-            "upstream now re-corners a field /Rect; delete the conversion in \
-             FieldMeta::from, not this assertion"
-        );
-
-        // The same field through the local conversion, which is the 160 x 20
-        // box the PDF actually declares.
-        let meta = FieldMeta::from(original);
-        let rect = meta.rect.expect("a /Rect");
-
-        assert_eq!((rect.x, rect.y), (100.0, 700.0));
-        assert_eq!((rect.width, rect.height), (160.0, 20.0));
     }
 
     #[test]

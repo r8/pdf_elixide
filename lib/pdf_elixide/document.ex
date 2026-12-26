@@ -9,9 +9,7 @@ defmodule PdfElixide.Document do
   one document — or rendering different pages of it — do not queue on that lock.
   `version/1`, `source_path/1` and, normally, `page_count/1` read cached struct
   fields instead and take no native lock. `authenticate/2`,
-  `clear_search_index/1` and `close/1` take the handle lock exclusively, as does
-  `PdfElixide.Compliance.validate/2` on a document that needs a password, and
-  `rasterize/2` serializes against itself across the node. The
+  `clear_search_index/1` and `close/1` take the handle lock exclusively. The
   [Concurrency](guides/concurrency.md) guide has the rest, including contention
   inside the PDF reader and
   [The `/ActualText` hazard](guides/concurrency.md#the-actualtext-hazard) that
@@ -109,8 +107,8 @@ defmodule PdfElixide.Document do
   ## Page boxes and the coordinate origin
 
   Raw page coordinates use PDF points with y increasing upward. Page boxes are
-  unrotated and inherit from the nearest declaring ancestor. Text-family
-  extractors omit cropped-away runs; `chars/2` does not. See
+  unrotated and inherit from the nearest declaring ancestor. Text
+  extractors omit cropped-away runs. See
   [Page geometry](guides/page-geometry.md) for origins, inheritance and cropping.
 
   ## Rotated pages and extracted geometry
@@ -834,12 +832,11 @@ defmodule PdfElixide.Document do
       Defaults to `nil`, which preserves the requested scale or returns an
       error.
 
-  Cropping still renders the full page, so `:region` does not reduce rendering
-  cost or the size limit. A `:region` render returns `:unsupported` when
-  `:max_output_pixels` would require scaling the page first.
+  The size limit and `:max_output_pixels` measure the whole page, also with
+  `:region`.
 
-  `:region` cannot be combined with `format: :rgba8`, and `:fit` cannot be
-  combined with `:dpi` or `:region`. These combinations raise `ArgumentError`.
+  `:fit` cannot be combined with `:dpi` or `:region`; either raises
+  `ArgumentError`.
   """
   @type render_opts :: [
           dpi: pos_integer(),
@@ -874,8 +871,7 @@ defmodule PdfElixide.Document do
       File.write!("page0.png", rendered.data)
 
   Renders the page's CropBox intersected with its MediaBox, falling back to the
-  MediaBox or, when unreadable, US Letter. A `:region` render instead returns
-  `:invalid_pdf` for an unreadable MediaBox.
+  MediaBox or, when unreadable, US Letter.
   Default layer visibility is honored and output depends on available fonts.
 
   Returns `{:error, %PdfElixide.Error{reason: :unsupported}}` when the requested
@@ -1013,19 +1009,13 @@ defmodule PdfElixide.Document do
   per page. See "Rasterizing a whole document" in the
   [Rendering](guides/rendering.md) guide.
 
-  Calls are **serialized across the node**; see [Concurrency](guides/concurrency.md).
+  Takes the document lock shared; see [Concurrency](guides/concurrency.md).
   """
   @spec rasterize(t(), dpi_opts()) :: {:ok, binary()} | {:error, Error.t()}
   def rasterize(%__MODULE__{ref: ref}, opts \\ []) when is_list(opts) do
     options = build_dpi_options(opts)
 
-    # Queue in the BEAM so waiting callers do not occupy dirty scheduler threads.
-    :global.trans(
-      {{__MODULE__, :rasterize}, self()},
-      fn -> Wrap.call(fn -> Native.document_rasterize(ref, options) end) end,
-      [node()],
-      :infinity
-    )
+    Wrap.call(fn -> Native.document_rasterize(ref, options) end)
   end
 
   @doc group: "Rendering"
@@ -1071,9 +1061,6 @@ defmodule PdfElixide.Document do
 
       fit? and given?(opts, :dpi) ->
         raise ArgumentError, ":dpi has no effect with :fit; give one or the other"
-
-      region? and Keyword.get(opts, :format, :png) == :rgba8 ->
-        raise ArgumentError, ":region cannot be combined with format: :rgba8"
 
       true ->
         :ok
@@ -1718,8 +1705,8 @@ defmodule PdfElixide.Document do
 
   With a keyword list (or nothing) as the second argument, converts the
   whole document, wrapping each page in a
-  `<div class="page" data-page="N">` element whose `N` is the one-based
-  page number. With a zero-based integer, converts that single page
+  `<div class="page" id="page-N" data-page="N">` element whose `N` is the
+  one-based page number. With a zero-based integer, converts that single page
   instead, without the wrapper.
 
       Document.to_html(doc)
@@ -2853,9 +2840,8 @@ defmodule PdfElixide.Document do
   same position in the top or bottom 15% of at least `:threshold` of the
   document's pages. A one-page document therefore reports only tagged headers
   and footers. Bare page numbers are excluded. A margin line whose number
-  changes, such as "Page 3 of 10", is usually reported on every page except
-  the first, whatever `:threshold` is; a later page's box also covers the
-  first page's copy.
+  changes, such as "Page 3 of 10", is reported on every page, whatever
+  `:threshold` is.
 
   The spans use the same coordinate-frame rules as the spans of a `search/2`
   match. See

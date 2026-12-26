@@ -8,7 +8,7 @@ defmodule PdfElixide.Geometry.RectTest do
   alias PdfElixide.Document.Page
   alias PdfElixide.Geometry.Rect
 
-  @rotation_pdf Path.join([__DIR__, "..", "..", "fixtures", "rotation.pdf"])
+  @rotation_pdf Path.join([__DIR__, "..", "..", "fixtures", "running_rotated.pdf"])
 
   # A media box off the origin, so a mapping that forgot the offset is caught.
   @box %Rect{x: 10.0, y: 20.0, width: 612.0, height: 792.0}
@@ -86,16 +86,16 @@ defmodule PdfElixide.Geometry.RectTest do
 
     test "a search match on a 180-degree page maps back onto the span it covers" do
       doc = Document.open!(@rotation_pdf)
-      page = Document.page!(doc, 1)
+      page = Document.page!(doc, 0)
       assert Page.rotation!(page) == 180
       box = Page.media_box!(page)
 
-      assert [span] = Document.spans!(doc, 1)
-      assert [match] = Document.search!(doc, span.text, 1)
-      refute match.bbox == span.bbox
+      assert [span | _] = Document.spans!(doc, 0)
+      assert [match] = Document.search!(doc, span.text, 0)
+      refute match.bbox == span.page_bbox
 
-      assert_same(Rect.to_user_space(match.bbox, 180, box), span.bbox)
-      assert_same(Rect.to_display_frame(span.bbox, 180, box), match.bbox)
+      assert_same(Rect.to_user_space(match.bbox, 180, box), span.page_bbox)
+      assert_same(Rect.to_display_frame(span.page_bbox, 180, box), match.bbox)
     end
   end
 

@@ -28,17 +28,20 @@ certification.
 ## What conversion fixes
 
 Conversion can declare the requested level in XMP metadata, add an sRGB output
-intent, remove document-level JavaScript, remove attachments where the level
-forbids them, and set the document language to `en` for a level `a` target that
-declares none. The options to `PdfElixide.Compliance.convert/3` can disable some
-of these fixes.
+intent, remove JavaScript, remove attachments where the level forbids them, and
+set the document language to `en` for a level `a` target that declares none. A
+document already declaring another PDF/A level is redeclared. The options to
+`PdfElixide.Compliance.convert/3` can disable some of these fixes.
 
 Other detected problems stay in the report. In particular:
 
-  * Missing fonts remain unembedded unless `embed_fonts: true` is given.
+  * Missing fonts remain unembedded unless `embed_fonts: true` is given. That
+    includes the standard PDF fonts such as Helvetica, so a document using one
+    does not comply without it.
   * A level `a` target needs a tagged document, and conversion adds no tags.
 
-Some violations remain unreported even with `compliant?: true`. See
+Some requirements are not checked even with `compliant?: true`;
+`conversion.report.unchecked` names them. See
 [What a report establishes](`m:PdfElixide.Compliance#module-what-a-report-establishes`).
 
 The conversion succeeds even when findings remain. Check
@@ -56,12 +59,10 @@ Convert after merging, extracting pages and making other edits:
 
   * Incremental saves are refused after conversion. Write a full rewrite.
   * Encryption is refused while the document declares PDF/A.
-  * A PDF/A-1 editor must be written with `compress: false`.
   * Merging into a PDF/A-1 editor is refused. Merge first, then convert.
     Merging into a PDF/A-2 or PDF/A-3 editor keeps the declaration and its
     restrictions.
-  * Extracted pages keep the PDF/A declaration, but PDF/A-1 extraction
-    compresses their XMP metadata. Extract first and convert each output.
+  * Extracted pages keep the PDF/A declaration.
 
 If edits after conversion are unavoidable, validate the bytes you write rather
 than relying on the conversion report.
@@ -70,52 +71,11 @@ than relying on the conversion report.
 `scrub_metadata: true` removes the PDF/A declaration and lifts the associated
 write restrictions.
 
-An editor opened with a password converts to an unencrypted document. Conversion
-is refused, without changing the editor, when the editor has no pages, when
-rebuilding would lose a pending redaction, or when an encrypted source carries
-unencrypted XMP metadata.
-
-## Existing XMP and metadata
-
-Conversion does not replace a PDF/A level already declared in XMP. If the level
-differs from the requested target, remove the metadata or convert to the
-declared level.
-
-PDF/A-1 conversion is also refused whenever the document already carries XMP
-metadata, because the existing stream would remain compressed. Remove it first
-when replacing its properties is acceptable:
-
-```elixir
-editor = Editor.open!("path/to/report.pdf")
-
-try do
-  Editor.sanitize!(editor,
-    scrub_metadata: true,
-    remove_javascript: false,
-    remove_embedded_files: false
-  )
-
-  conversion = Compliance.convert!(editor, :pdf_a_1b)
-
-  if conversion.report.compliant? do
-    Editor.save!(editor, "report-pdfa.pdf", compress: false)
-  end
-after
-  Editor.close(editor)
-end
-```
-
-When conversion changes the document, its information dictionary is not
-carried over, so `PdfElixide.Editor.metadata/1` no longer reports its title or
-author. When no action is needed, the dictionary is kept. Do not add it back
-without keeping it consistent with the XMP metadata; validation does not compare
-the two.
-
-A full rewrite also produces no document identifier (`/ID`). PDF/A requires
-one, so a dedicated conformance validator can reject a file even when
-`conversion.report.compliant?` is `true`. Add the identifier with another tool
-when external conformance validation requires it. See
-[XMP and document identifiers](editing.md#xmp-and-document-identifiers).
+An editor opened with a password converts to an unencrypted document. Pending
+redactions are carried out. Conversion is refused, without changing the editor,
+when the editor has no pages. It is also refused when a pending redaction cannot
+be carried out, and then earlier pages may already be redacted: close the editor
+and reopen the source.
 
 ## Embedded fonts
 

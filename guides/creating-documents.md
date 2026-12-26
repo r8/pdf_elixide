@@ -18,65 +18,53 @@ alias PdfElixide.Editor
 The examples below use this `Editor` alias and open their own editors.
 
 The text functions are simple typesetters, not the reverse of the document
-conversion functions. Lines are not wrapped, so break long lines in the
-source. Editors created this way have no source file and cannot be saved
-incrementally. For wrapped paragraphs, automatic page breaks and fonts you
-supply, describe the document with `PdfElixide.Builder` instead; see
+conversion functions. Lines are wrapped at the right margin and pages are added
+as needed. Editors created this way have no source file and cannot be saved
+incrementally. For fonts you supply, columns, headers and precise control of the
+layout, describe the document with `PdfElixide.Builder` instead; see
 [Building documents](building-documents.md).
 
 ## Markdown
 
-Markdown creation recognizes `#` to `####` headings, paragraphs, `-` and `*`
-bullets, `>` quotes, fenced code blocks, pipe tables, and `**bold**`,
-`*italic*` and `` `code` `` spans. Block constructs must start at the beginning
-of an unindented line. Numbered lists, links, deeper headings and indented
-bullets appear as source text.
+Markdown creation recognizes `#` to `######` headings, paragraphs, `-` and `*`
+bullets, numbered items, `>` quotes, fenced code blocks, pipe tables,
+`[text](url)` links, and `**bold**`, `*italic*` and `` `code` `` spans. Block
+constructs must start at the beginning of an unindented line, so a nested bullet
+keeps its literal `-`. An image is replaced by its alternative text. Other
+syntax, such as `~~strikethrough~~`, `---` rules, underlined headings and
+backslash escapes, appears as written.
 
-Long runs of blank lines can make a later line print over the first line of
-the page instead of starting a new page, especially on a short custom page.
-Collapse repeated blank lines in Markdown and HTML input.
+A line break inside a paragraph is kept. Table cells are not wrapped, so a long
+cell runs off the page.
 
 ## HTML
 
-HTML creation accepts fragments rather than complete web pages. It recognizes
-lower-case, attribute-free `<h1>` to `<h4>`, `<p>`, `<br>`, `<b>`, `<strong>`,
-`<i>`, `<em>`, `<code>`, `<pre>`, `<ul>`, `<ol>` and `<li>` tags. Ordered and
-unordered list items both become bullets.
+HTML creation reads headings, `<p>`, `<br>`, `<b>`, `<strong>`, `<i>`, `<em>`,
+`<code>`, `<pre>`, `<blockquote>`, and bulleted and numbered lists, whatever
+their attributes. Entities are decoded, and the contents of `title`, `style` and
+`script` are left out. Styles are not applied, and other tags are removed but
+their text remains: the cells of a `<table>` run together.
 
-Adjacent blocks work: `<h1>Report</h1><p>Body</p>` produces a heading followed
-by a paragraph. Source line breaks and indentation are preserved, however.
-Indenting a list item can print its literal `-` marker, and a heading after
-running text, such as `<p>lead<h2>Title</h2></p>`, prints `lead## Title`.
-Keep list items and headings at the start of an unindented line, or immediately
-after a block that ends the preceding line. Tags with attributes or upper-case
-names are not recognized.
-
-Other tags are removed but their contents remain. This includes `title`,
-`style` and `script` content, so do not pass a complete HTML document. `<h5>`
-and `<h6>` print with literal `#####` and `######` markers. Entities are not
-decoded. A literal `<` starts a tag-like region and can discard text up to the
-next `>` or the end of the input, and a lone `>` is removed; avoid angle
-brackets in running text. The remaining text is laid out as Markdown, so
-Markdown-looking source may be formatted.
+Source line breaks and indentation inside a paragraph are preserved. The text is
+laid out as Markdown, so text that looks like Markdown is formatted: a paragraph
+starting with `- ` becomes a bullet, and the asterisks in `2 * 3 * 4` disappear.
 
 Use `<pre>x</pre>` rather than `<pre><code>x</code></pre>`: a `code` tag inside
 `pre` is printed as backticks.
 
 ## Characters and fonts
 
-Markdown and HTML embed a font when the input needs characters beyond
+The text functions embed a font when the input needs characters beyond
 Windows-1252. It covers Latin, Greek, Cyrillic, Hebrew, Arabic and common
 symbols, but not Chinese, Japanese, Korean, Indic or Thai text and many emoji.
 Missing characters may print as an empty box and disappear from extracted
 text even though creation succeeds.
 
 Hebrew and Arabic are drawn left to right without Arabic letter joining.
-Italic becomes upright when the embedded font is used. Code spans, code blocks
-and tables use Courier and show `?` for characters outside Windows-1252.
+Italic becomes upright when the embedded font is used.
 
-Plain-text creation uses 12-point Helvetica and accepts Windows-1252
-characters only; see `PdfElixide.Editor.from_plain_text/2` for the error other
-characters return.
+Plain text uses Helvetica where Windows-1252 is enough, and interprets no
+markup.
 
 ## Images
 
@@ -142,14 +130,11 @@ them to RGB first.
 
 ## Page layout
 
-The three text functions accept page size, top, bottom and left margins, and
-line spacing. Markdown and HTML also accept a body font size. See
-`t:PdfElixide.Editor.create_opts/0` and
-`t:PdfElixide.Editor.plain_text_create_opts/0` for defaults and validation.
+The three text functions accept page size, margins, font size and line spacing.
+See `t:PdfElixide.Editor.create_opts/0` for defaults and validation.
 `from_images/2` accepts page size and all four margins; see
 `t:PdfElixide.Editor.image_create_opts/0`.
 
-The text functions have no right-margin option because lines are not
-wrapped. A custom page must leave enough vertical room for at least two lines
-and enough horizontal room after the left margin. Invalid layouts raise
-`ArgumentError` before the document is created.
+A custom page must leave enough vertical room for at least two lines and some
+width between the side margins. Invalid layouts raise `ArgumentError` before the
+document is created.

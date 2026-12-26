@@ -18,8 +18,7 @@ defmodule PdfElixide.Document.Path do
   to DeviceRGB, so these are always RGB — never the other
   `PdfElixide.Color` structs.
 
-  `:dash_pattern` is always `nil`: extraction does not report whether a stroke
-  is dashed.
+  `:dash_pattern` is `{lengths, phase}` in points, or `nil` for a solid line.
 
   ## Rectangles and straight lines
 

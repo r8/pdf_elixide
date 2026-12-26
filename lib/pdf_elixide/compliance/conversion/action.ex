@@ -26,6 +26,10 @@ defmodule PdfElixide.Compliance.Conversion.Action do
     * `:removed_embedded_files` — the document's attached files were removed.
     * `:added_language` — the document's language was set to `en`, because a
       level `a` conversion requires one and the document declared none.
+    * `:wrote_earlier_pdf_version` — the file was written as PDF 1.4, the version
+      PDF/A-1 is based on.
+    * `:removed_alternate_presentations` — alternate presentations and page
+      presentation steps, which PDF/A does not allow, were removed.
   """
   @type type ::
           :added_xmp_metadata
@@ -35,6 +39,8 @@ defmodule PdfElixide.Compliance.Conversion.Action do
           | :removed_javascript
           | :removed_embedded_files
           | :added_language
+          | :wrote_earlier_pdf_version
+          | :removed_alternate_presentations
 
   @enforce_keys [:type, :description, :fixed]
 

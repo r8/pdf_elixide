@@ -1,14 +1,19 @@
 // Validates AcroForm trees and resolves inherited attributes, options and widgets.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    iter::successors,
+};
 
 use pdf_oxide::{
+    editor::form_fields::FormFieldWrapper,
     extractors::{
         forms::{FieldType, FormExtractor},
         FormField,
     },
     fonts::font_dict::pdfdoc_encoding_lookup,
     object::{Object, ObjectRef},
+    optional_content::decode_pdf_text_string,
     PdfDocument,
 };
 use rustler::{NifResult, NifUntaggedEnum};
@@ -16,7 +21,6 @@ use rustler::{NifResult, NifUntaggedEnum};
 use crate::{
     atoms,
     error::{tagged_err, to_nif_err},
-    text_string::decode_pdf_text_string,
 };
 
 // One `/Opt` entry (Table 231): a bare export value, or an `[export, display]`
@@ -28,23 +32,19 @@ pub enum ChoiceOptionNif {
     Export(String),
 }
 
+impl ChoiceOptionNif {
+    pub fn exports(&self, value: &str) -> bool {
+        match self {
+            Self::Pair((export, _)) | Self::Export(export) => export == value,
+        }
+    }
+}
+
 // Bound the native recursion before handing the tree to the uncapped extractor.
 const MAX_FIELD_DEPTH: usize = 256;
 
 // Depth alone does not bound a DAG whose shared subtrees are reached by many paths.
 const MAX_FIELD_NODES: usize = 100_000;
-
-// Upstream's `FormExtractor::parse_field_type` is private, so the four names it
-// recognizes are transcribed here.
-fn field_type_of(name: &str) -> FieldType {
-    match name {
-        "Btn" => FieldType::Button,
-        "Tx" => FieldType::Text,
-        "Ch" => FieldType::Choice,
-        "Sig" => FieldType::Signature,
-        other => FieldType::Unknown(other.to_string()),
-    }
-}
 
 // Match `FormExtractor`'s private decoder so inline names pair with its rows.
 fn field_name(bytes: &[u8]) -> Option<String> {
@@ -92,25 +92,29 @@ pub struct Widget {
     pub page: Option<usize>,
     pub rect: Option<[f64; 4]>,
     pub on_states: Vec<String>,
-    pub obj_ref: Option<ObjectRef>,
-    // Match upstream flattening: direct `/T`, decoded as lossy UTF-8.
+    // The widget's own `/T`, which is what a flatten matches a set value by.
     pub title: Option<String>,
-    pub generates: bool,
+    // Whether it carries a normal appearance.
+    pub appears: bool,
     // Hidden or NoView (Table 165).
     pub hidden: bool,
 }
 
 impl Widget {
-    pub fn redraws_for(&self, name: &str) -> bool {
-        self.generates
-            && self
-                .title
-                .as_deref()
-                .is_some_and(|title| title == name || title == leaf(name))
+    pub fn titled(&self, name: &str) -> bool {
+        self.title
+            .as_deref()
+            .is_some_and(|title| title == name || title == leaf(name))
     }
 }
 
-// Count page widgets, including orphans: upstream matches those too.
+const HIDDEN_FLAGS: i64 = 2 | 32;
+
+fn leaf(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or(name)
+}
+
+// Counts page widgets, orphans included: a flatten matches those too.
 pub fn widget_titles(doc: &PdfDocument) -> HashMap<String, usize> {
     let mut titles = HashMap::new();
 
@@ -138,10 +142,8 @@ pub fn widget_titles(doc: &PdfDocument) -> HashMap<String, usize> {
                 continue;
             }
 
-            if let Some(Object::String(bytes)) = dict.get("T") {
-                *titles
-                    .entry(String::from_utf8_lossy(bytes).into_owned())
-                    .or_default() += 1;
+            if let Some(title) = title_of(doc, dict) {
+                *titles.entry(title).or_default() += 1;
             }
         }
     }
@@ -158,124 +160,13 @@ pub fn claimed_by(titles: &HashMap<String, usize>, name: &str) -> usize {
     }
 }
 
-// Table 1: NUL, tab, line feed, form feed, carriage return and space.
-fn is_pdf_space(byte: u8) -> bool {
-    matches!(byte, 0 | 9 | 10 | 12 | 13 | 32)
-}
-
-const HIDDEN_FLAGS: i64 = 2 | 32;
-
-// Match upstream's stricter lookup; resolving entries here would overpromise redraws.
-fn generates_text(doc: &PdfDocument, dict: &HashMap<String, Object>) -> bool {
-    let is_widget = dict.get("Subtype").and_then(Object::as_name) == Some("Widget");
-    let has_rect = matches!(dict.get("Rect"), Some(Object::Array(corners)) if corners.len() == 4);
-
-    if !is_widget || !has_rect {
-        return false;
-    }
-
-    let mut field_type = dict.get("FT").and_then(Object::as_name).map(String::from);
-    let mut parent = dict.get("Parent").and_then(Object::as_reference);
-    let mut depth = 0;
-
-    while let (None, Some(parent_ref), true) = (&field_type, parent, depth < 10) {
-        depth += 1;
-
-        let Ok(object) = doc.load_object(parent_ref) else {
-            break;
-        };
-        let Some(parent_dict) = object.as_dict() else {
-            break;
-        };
-
-        field_type = parent_dict
-            .get("FT")
-            .and_then(Object::as_name)
-            .map(String::from);
-        parent = parent_dict.get("Parent").and_then(Object::as_reference);
-    }
-
-    matches!(field_type.as_deref(), Some("Tx" | "Ch"))
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Appearance {
-    // No usable `/AP /N`; upstream generates from the stored value.
-    Missing,
-    Blank,
-    // Preserve anything not known to be blank.
-    Other,
-}
-
-pub fn appearance(doc: &PdfDocument, widget: ObjectRef) -> Appearance {
-    let Ok(object) = doc.load_object(widget) else {
-        return Appearance::Other;
-    };
-    let Some(dict) = object.as_dict() else {
-        return Appearance::Other;
-    };
-    let Some(Object::Dictionary(ap)) = dict.get("AP").and_then(|raw| resolve(doc, raw)) else {
-        return Appearance::Missing;
-    };
-    let Some(normal) = ap.get("N").and_then(|raw| resolve(doc, raw)) else {
-        return Appearance::Missing;
-    };
-
-    if !matches!(normal, Object::Stream { .. }) {
-        return Appearance::Other;
-    }
-
-    match normal.decode_stream_data() {
-        Ok(content) if !shows_text(&content) => Appearance::Blank,
-        _ => Appearance::Other,
-    }
-}
-
-// Ambiguous content must preserve the appearance rather than risk replacing text.
-// Not `parse_content_stream`: it returns a partial parse as a success.
-fn shows_text(content: &[u8]) -> bool {
-    let regular = |byte: u8| !is_pdf_space(byte) && !b"()<>[]{}/%".contains(&byte);
-    let run = |from: usize| {
-        content[from..]
-            .iter()
-            .position(|byte| !regular(*byte))
-            .map_or(content.len(), |length| from + length)
-    };
-    let mut at = 0;
-
-    while at < content.len() {
-        at = match content[at] {
-            b'%' => return true,
-            b'(' if content.get(at + 1) == Some(&b')') => at + 2,
-            b'(' => return true,
-            b'<' if content.get(at + 1) == Some(&b'<') => at + 2,
-            b'<' => {
-                let Some(length) = content[at + 1..].iter().position(|byte| *byte == b'>') else {
-                    return true;
-                };
-                let digits = &content[at + 1..at + 1 + length];
-
-                if !digits.iter().all(|byte| is_pdf_space(*byte)) {
-                    return true;
-                }
-
-                at + length + 2
-            }
-            b'/' => run(at + 1),
-            byte if regular(byte) => {
-                let end = run(at);
-
-                if matches!(&content[at..end], b"Do" | b"BI") {
-                    return true;
-                }
-
-                end
-            }
-            _ => at + 1,
-        };
-    }
-
-    false
+fn title_of(doc: &PdfDocument, dict: &HashMap<String, Object>) -> Option<String> {
+    dict.get("T")
+        .and_then(|raw| resolve(doc, raw))
+        .as_ref()
+        .and_then(Object::as_string)
+        .and_then(field_name)
+        .filter(|title| !title.is_empty())
 }
 
 // Keep the walk BEAM-independent; build reason atoms only at its boundary.
@@ -287,21 +178,6 @@ enum Refused {
     Unreadable,
 }
 
-// Everything the walk decided about one field, as indices into the pools on
-// `Walked` where the value is not a plain integer. An attribute the walk
-// *rejected* is an absent `Option` on a present entry.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct FieldAttrs {
-    field_type: Option<usize>,
-    flags: Option<u32>,
-    options: Option<usize>,
-    max_length: Option<u32>,
-    // The raw `/Q`, normalized to an alignment by the caller — an out-of-range
-    // value must reach `alignment_nif` rather than being dropped here, so that
-    // an own malformed `/Q` still shadows an inherited valid one.
-    quadding: Option<u32>,
-}
-
 // Names, rather than object references, are the common key available to both
 // document and editor form APIs — `get_form_fields` builds every wrapper with
 // `object_ref: None`.
@@ -310,18 +186,32 @@ pub struct Resolved {
     // Every name the editor's write can match, signatures included.
     names: HashSet<String>,
     signatures: HashSet<String>,
-    attrs: HashMap<String, (ObjectRef, FieldAttrs)>,
+    buttons: HashSet<String>,
+    refs: HashMap<String, ObjectRef>,
+    options: HashMap<String, usize>,
     option_lists: Vec<Vec<ChoiceOptionNif>>,
-    field_types: Vec<FieldType>,
     on_states: HashMap<Owner, Vec<String>>,
     widgets: HashMap<Owner, Vec<Widget>>,
     // The visit that upstream's first row of each inline name pairs with.
     inline_owners: HashMap<String, usize>,
-    leaves: HashMap<String, usize>,
+    // One per extracted field, in upstream's order, for reads: a name can repeat.
+    rows: Vec<Row>,
+    // Later fields of a repeated name, by row.
+    repeated: HashMap<usize, Repeated>,
 }
 
-fn leaf(name: &str) -> &str {
-    name.rsplit('.').next().unwrap_or(name)
+#[derive(Debug)]
+struct Repeated {
+    field: FormField,
+    // An ancestor of the first field, which a write to that one sets as well.
+    written: bool,
+}
+
+#[derive(Debug)]
+struct Row {
+    signature: bool,
+    owner: Option<Owner>,
+    options: Option<usize>,
 }
 
 impl Resolved {
@@ -333,25 +223,19 @@ impl Resolved {
         self.names.contains(name) && !self.is_signature(name)
     }
 
-    // Every resolved attribute in one lookup, so the document and editor call
-    // sites cannot fall out of step. `None` means the walk never reached this
-    // field — an inline field dictionary, which has no object reference to key
-    // on — and only then may the caller answer from the source's own reading.
-    pub fn attrs(&self, name: &str) -> Option<ResolvedAttrs<'_>> {
-        let (_, attrs) = self.attrs.get(name)?;
+    pub fn is_button(&self, name: &str) -> bool {
+        self.buttons.contains(name)
+    }
 
-        Some(ResolvedAttrs {
-            field_type: attrs.field_type.map(|id| self.field_types[id].clone()),
-            flags: attrs.flags,
-            options: attrs.options.map(|id| self.option_lists[id].as_slice()),
-            max_length: attrs.max_length,
-            quadding: attrs.quadding,
-        })
+    pub fn options(&self, name: &str) -> Option<&[ChoiceOptionNif]> {
+        self.options
+            .get(name)
+            .map(|id| self.option_lists[*id].as_slice())
     }
 
     fn owner(&self, name: &str) -> Option<Owner> {
-        match (self.attrs.get(name), self.inline_owners.get(name)) {
-            (Some((obj_ref, _)), _) => Some(Owner::Ref(*obj_ref)),
+        match (self.refs.get(name), self.inline_owners.get(name)) {
+            (Some(obj_ref), _) => Some(Owner::Ref(*obj_ref)),
             (None, Some(id)) => Some(Owner::Inline(*id)),
             (None, None) => None,
         }
@@ -363,9 +247,8 @@ impl Resolved {
             .map_or(&[], Vec::as_slice)
     }
 
-    // Upstream's last-segment fallback can overwrite another field's widget.
-    pub fn shares_leaf(&self, name: &str) -> bool {
-        self.leaves.get(leaf(name)).is_some_and(|count| *count > 1)
+    pub fn object(&self, name: &str) -> Option<ObjectRef> {
+        self.refs.get(name).copied()
     }
 
     pub fn widgets(&self, name: &str) -> &[Widget] {
@@ -373,21 +256,137 @@ impl Resolved {
             .and_then(|owner| self.widgets.get(&owner))
             .map_or(&[], Vec::as_slice)
     }
+
+    // Not by name: a signature field and an ordinary one can share it.
+    pub fn is_signature_row(&self, row: usize) -> bool {
+        self.rows.get(row).is_none_or(|row| row.signature)
+    }
+
+    fn row_owner(&self, row: usize) -> Option<Owner> {
+        self.rows.get(row).and_then(|row| row.owner)
+    }
+
+    pub fn row_options(&self, row: usize) -> Option<&[ChoiceOptionNif]> {
+        self.rows
+            .get(row)
+            .and_then(|row| row.options)
+            .map(|id| self.option_lists[id].as_slice())
+    }
+
+    pub fn row_on_states(&self, row: usize) -> &[String] {
+        self.row_owner(row)
+            .and_then(|owner| self.on_states.get(&owner))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn row_widgets(&self, row: usize) -> &[Widget] {
+        self.row_owner(row)
+            .and_then(|owner| self.widgets.get(&owner))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    // Upstream answers every row of a name with the value written to the first.
+    pub fn own_row(&self, row: usize, wrapper: FormFieldWrapper) -> FormFieldWrapper {
+        let Some(Repeated { field, written }) = self.repeated.get(&row) else {
+            return wrapper;
+        };
+
+        let mut own = FormFieldWrapper::from_read(field.clone(), 0, field.object_ref);
+        if *written {
+            own.set_value(wrapper.value());
+        }
+
+        own
+    }
 }
 
-// What this walk resolves and neither upstream source does: `/FT`, `/Ff`,
-// `/MaxLen` and `/Q`, which upstream reads off the own dictionary, and `/Opt`,
-// which its forms path never reads.
-#[derive(Clone, Debug, Default)]
-pub struct ResolvedAttrs<'a> {
-    pub field_type: Option<FieldType>,
-    pub flags: Option<u32>,
-    pub options: Option<&'a [ChoiceOptionNif]>,
-    pub max_length: Option<u32>,
-    pub quadding: Option<u32>,
+// What a write to a button accepts, which is narrower than the states a reader
+// sees: one state per immediate kid, and the field's own `/Opt` by position.
+#[derive(Debug, Default)]
+pub struct ButtonChoices {
+    states: Vec<Option<String>>,
+    exports: Vec<Option<String>>,
 }
 
-// Return fields and their resolved attributes together to avoid repeating
+impl ButtonChoices {
+    pub fn distinct(&self) -> Vec<&str> {
+        let mut distinct: Vec<&str> = Vec::new();
+        for state in self.states.iter().flatten() {
+            if !distinct.contains(&state.as_str()) {
+                distinct.push(state);
+            }
+        }
+
+        distinct
+    }
+
+    pub fn takes(&self, requested: &str) -> bool {
+        let distinct = self.distinct();
+        if distinct.is_empty() || distinct.contains(&requested) {
+            return true;
+        }
+
+        self.exports
+            .iter()
+            .position(|export| export.as_deref() == Some(requested))
+            .and_then(|index| self.states.get(index))
+            .is_some_and(Option::is_some)
+    }
+}
+
+pub fn button_choices(doc: &PdfDocument, field: ObjectRef) -> ButtonChoices {
+    let Ok(field) = doc.load_object(field) else {
+        return ButtonChoices::default();
+    };
+    let Some(dict) = field.as_dict() else {
+        return ButtonChoices::default();
+    };
+
+    let kids = dict.get("Kids").and_then(|raw| resolve(doc, raw));
+    let states = match kids.as_ref().and_then(Object::as_array) {
+        Some(kids) => kids
+            .iter()
+            .map(|kid| {
+                // An inline kid counts as a widget with no states.
+                kid.as_reference()
+                    .and_then(|kid| doc.load_object(kid).ok())
+                    .as_ref()
+                    .and_then(Object::as_dict)
+                    .and_then(|kid| first_state(doc, kid))
+            })
+            .collect(),
+        None => vec![first_state(doc, dict)],
+    };
+    let exports = dict
+        .get("Opt")
+        .and_then(|raw| resolve(doc, raw))
+        .as_ref()
+        .and_then(Object::as_array)
+        .into_iter()
+        .flatten()
+        .map(|entry| match resolve(doc, entry) {
+            Some(Object::String(bytes)) => Some(decode_pdf_text_string(&bytes)),
+            _ => None,
+        })
+        .collect();
+
+    ButtonChoices { states, exports }
+}
+
+fn first_state(doc: &PdfDocument, widget: &HashMap<String, Object>) -> Option<String> {
+    let ap = resolve(doc, widget.get("AP")?)?;
+    let ap = ap.as_dict()?;
+
+    // `as_dict` takes an appearance stream's dictionary too, as the write does.
+    ["N", "D"].into_iter().find_map(|key| {
+        let states = resolve(doc, ap.get(key)?)?;
+        let first = states.as_dict()?.keys().filter(|key| *key != "Off").min();
+
+        first.cloned()
+    })
+}
+
+// Return fields and what the walk adds to them together to avoid repeating
 // extraction.
 pub fn extract_fields(doc: &PdfDocument) -> NifResult<(Vec<FormField>, Resolved)> {
     let walked = walk(doc, Strictness::Tolerant).map_err(refused_err)?;
@@ -402,14 +401,13 @@ pub fn resolved(doc: &PdfDocument) -> NifResult<Resolved> {
     extract_fields(doc).map(|(_fields, resolved)| resolved)
 }
 
-// Only the first duplicate name matters because the editor writes the first match.
+// By name, only the first of a repeated one counts: the editor writes that one.
 //
 // Takes `Walked` by value so the interned option lists move across rather than
 // being cloned per field; nothing reads the walk again afterwards.
 fn resolved_of(fields: &[FormField], walked: Walked) -> Resolved {
     let mut resolved = Resolved {
         option_lists: walked.option_lists,
-        field_types: walked.field_types,
         on_states: walked.on_states,
         widgets: walked.widgets,
         ..Resolved::default()
@@ -420,7 +418,7 @@ fn resolved_of(fields: &[FormField], walked: Walked) -> Resolved {
         inline_slots.entry(name).or_default().push_back(id);
     }
 
-    for field in fields {
+    for (row, field) in fields.iter().enumerate() {
         // Consume before deduplication so later rows do not shift visits.
         let inline_slot = match field.object_ref {
             None => inline_slots
@@ -429,13 +427,31 @@ fn resolved_of(fields: &[FormField], walked: Walked) -> Resolved {
             Some(_) => None,
         };
 
-        // Count before deduplication so duplicate names still block redraws.
-        *resolved
-            .leaves
-            .entry(leaf(&field.full_name).to_string())
-            .or_default() += 1;
+        resolved.rows.push(Row {
+            signature: field.field_type == FieldType::Signature,
+            owner: field
+                .object_ref
+                .map(Owner::Ref)
+                .or(inline_slot.map(Owner::Inline)),
+            options: field
+                .object_ref
+                .and_then(|obj_ref| walked.options.get(&obj_ref).copied()),
+        });
 
         if !resolved.names.insert(field.full_name.clone()) {
+            let first = resolved.refs.get(&field.full_name).copied();
+            let written = field.object_ref.is_some_and(|own| {
+                successors(first, |child| walked.parents.get(child).copied())
+                    .any(|ancestor| ancestor == own)
+            });
+
+            resolved.repeated.insert(
+                row,
+                Repeated {
+                    field: field.clone(),
+                    written,
+                },
+            );
             continue;
         }
 
@@ -443,22 +459,22 @@ fn resolved_of(fields: &[FormField], walked: Walked) -> Resolved {
             resolved.inline_owners.insert(field.full_name.clone(), id);
         }
 
-        let is_signature = field.field_type == FieldType::Signature
-            || field
-                .object_ref
-                .is_some_and(|obj_ref| walked.signatures.contains(&obj_ref));
-
-        if is_signature {
-            resolved.signatures.insert(field.full_name.clone());
+        match field.field_type {
+            FieldType::Signature => {
+                resolved.signatures.insert(field.full_name.clone());
+            }
+            FieldType::Button => {
+                resolved.buttons.insert(field.full_name.clone());
+            }
+            _ => {}
         }
 
-        if let Some((obj_ref, attrs)) = field
-            .object_ref
-            .and_then(|obj_ref| walked.attrs.get(&obj_ref).map(|attrs| (obj_ref, attrs)))
-        {
-            resolved
-                .attrs
-                .insert(field.full_name.clone(), (obj_ref, *attrs));
+        if let Some(obj_ref) = field.object_ref {
+            resolved.refs.insert(field.full_name.clone(), obj_ref);
+
+            if let Some(options) = walked.options.get(&obj_ref) {
+                resolved.options.insert(field.full_name.clone(), *options);
+            }
         }
     }
 
@@ -478,6 +494,74 @@ pub fn signature_values(doc: &PdfDocument) -> NifResult<Vec<Object>> {
         .map_err(refused_err)
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct Signing {
+    // `None` when the tree cannot be read in full and what could be read holds
+    // no signature.
+    pub signed: Option<bool>,
+    // A signature the writer's own detection misses, so neither its bytes nor
+    // its field locks are protected there.
+    pub overlooked: bool,
+    // One the writer does see, which makes it append to the signed bytes.
+    pub kept: bool,
+}
+
+pub fn signing(doc: &PdfDocument) -> Signing {
+    let strict = walk(doc, Strictness::Strict);
+    let readable = strict.is_ok();
+    let walked = strict
+        .or_else(|_| walk(doc, Strictness::Tolerant))
+        .unwrap_or_default();
+
+    let catalog = doc.catalog().ok();
+    let perms = catalog
+        .as_ref()
+        .and_then(Object::as_dict)
+        .and_then(|catalog| catalog.get("Perms"))
+        .and_then(|raw| resolve(doc, raw));
+    let named = |key: &str| perms.as_ref()?.as_dict()?.get(key);
+
+    // A certification needs no form field. Usage rights alone are not a
+    // signature a rewrite has to keep.
+    let certified = named("DocMDP").is_some_and(|value| covers_bytes(doc, value));
+    let usage_rights = [named("UR3"), named("UR")];
+
+    let mut overlooked = false;
+    let mut kept = certified;
+    for (position, (value, _)) in walked.signature_values.iter().enumerate() {
+        if usage_rights.contains(&Some(value)) || !covers_bytes(doc, value) {
+            continue;
+        }
+
+        let seen = named("DocMDP") == Some(value)
+            || match value.as_reference() {
+                Some(value_ref) => walked.writer_refs.contains(&value_ref),
+                None => walked.writer_direct.contains(&position),
+            };
+        overlooked |= !seen;
+        kept |= seen;
+    }
+
+    let signed = if certified || !walked.signature_values.is_empty() {
+        Some(true)
+    } else {
+        readable.then_some(false)
+    };
+
+    Signing {
+        signed,
+        overlooked,
+        kept,
+    }
+}
+
+fn covers_bytes(doc: &PdfDocument, value: &Object) -> bool {
+    resolve(doc, value)
+        .as_ref()
+        .and_then(Object::as_dict)
+        .is_some_and(|dict| dict.contains_key("ByteRange"))
+}
+
 #[derive(Debug, Default)]
 pub struct Signatures {
     // Effective `/V` values paired with their full field names.
@@ -489,7 +573,7 @@ pub struct Signatures {
 pub fn signatures(doc: &PdfDocument) -> NifResult<Signatures> {
     let walked = walk(doc, Strictness::Strict).map_err(refused_err)?;
 
-    if walked.signature_values.is_empty() && walked.signatures.is_empty() {
+    if walked.signature_values.is_empty() && !walked.has_signature_field {
         return Ok(Signatures::default());
     }
 
@@ -519,8 +603,7 @@ pub fn signatures(doc: &PdfDocument) -> NifResult<Signatures> {
             continue;
         };
 
-        let is_signature =
-            field.field_type == FieldType::Signature || walked.signatures.contains(&obj_ref);
+        let is_signature = field.field_type == FieldType::Signature;
 
         // A terminal field can inherit a signature from an ancestor, so both
         // structure and signing state determine whether it is vacant.
@@ -566,6 +649,9 @@ fn refused_err(refused: Refused) -> rustler::Error {
     }
 }
 
+// How deep the writer looks for a signature.
+const WRITER_DEPTH: usize = 32;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Strictness {
     Strict,
@@ -575,28 +661,30 @@ enum Strictness {
 // What one walk of the field tree yields, keyed by object reference.
 #[derive(Debug, Default, PartialEq)]
 struct Walked {
-    // Every field object whose *effective* `/FT` is `/Sig`.
-    signatures: HashSet<ObjectRef>,
+    // Whether any field's effective `/FT` is `/Sig`.
+    has_signature_field: bool,
     // Effective `/V` values in the document order `Signature.list/1` reports,
     // each with the field object that carried it.
     signature_values: Vec<(Object, Option<ObjectRef>)>,
+    // Those the writer finds too: it reads `/FT` without resolving it, and
+    // `/V` only where it stands.
+    writer_refs: HashSet<ObjectRef>,
+    // The same for direct values, by position in `signature_values`.
+    writer_direct: HashSet<usize>,
     // A field and its widget kids commonly share one signature dictionary.
     signature_value_refs: HashSet<ObjectRef>,
     // Field objects with a field kid rather than only widget kids.
     grouping: HashSet<ObjectRef>,
+    // Each field object's immediate parent, by the first path to it.
+    parents: HashMap<ObjectRef, ObjectRef>,
     // Signature fields carrying a signature, and every ancestor of one.
     signed: HashSet<ObjectRef>,
-    // One entry per field object the walk reached, holding its effective
-    // attributes. Presence is load-bearing: it is what tells a field the walk
-    // rejected a declaration on from one the walk never saw.
-    attrs: HashMap<ObjectRef, FieldAttrs>,
+    // Each field object's effective `/Opt`, as an index into `option_lists`.
+    options: HashMap<ObjectRef, usize>,
     // Interned. `Inherited` carries an index rather than the list itself
     // because a choice field may list thousands of options and the node budget
     // would multiply them, exactly as it would a direct `/V`.
     option_lists: Vec<Vec<ChoiceOptionNif>>,
-    // Interned for the same reason, and because it keeps `Inherited` `Copy`
-    // where an owned `FieldType::Unknown(String)` would not.
-    field_types: Vec<FieldType>,
     // Non-`Off` `/AP` `/N` names, owned by the nearest reported field.
     on_states: HashMap<Owner, Vec<String>>,
     // In `/Kids` order, owned the way `on_states` is.
@@ -617,7 +705,6 @@ fn walk(doc: &PdfDocument, strictness: Strictness) -> Result<Walked, Refused> {
         budget: MAX_FIELD_NODES,
         strictness,
         option_ids: HashMap::new(),
-        field_type_ids: HashMap::new(),
         state_seen: HashSet::new(),
         widget_seen: HashSet::new(),
         // The signature listing reads no widget, so the strict walk skips it.
@@ -732,21 +819,15 @@ fn is_widget(dict: &HashMap<String, Object>) -> bool {
 }
 
 // The ancestors' verdict, which a node declaring neither attribute adopts.
-// §12.7.3.1 inherits each attribute whole, so `/Ff` is carried down as one
-// value rather than merged bit by bit.
 #[derive(Clone, Copy, Debug, Default)]
 struct Inherited<'n> {
-    // An index into `Walked::field_types`, so this stays `Copy`.
-    field_type: Option<usize>,
-    flags: Option<u32>,
+    signature: bool,
+    writer_signature: bool,
     // Carry only references; copying a direct `/V` through the tree could
     // multiply a large signature dictionary by the node budget.
     value: Option<ObjectRef>,
     // An index into `Walked::option_lists`, for the same reason.
     options: Option<usize>,
-    // Plain integers, so these are carried by value and `Inherited` stays `Copy`.
-    max_length: Option<u32>,
-    quadding: Option<u32>,
     // Immediate parent; unlike the attributes above, this is not inherited.
     parent: Option<ObjectRef>,
     // Borrowed from the parent frame to spell inline names as upstream does.
@@ -769,9 +850,6 @@ struct Walker<'a> {
     // the `/Opt` array when indirect and by the declaring field otherwise, so
     // first-write-wins is correct here where it would not be for a value.
     option_ids: HashMap<ObjectRef, usize>,
-    // Keyed by the `/FT` name itself: a form declares a handful of distinct
-    // types however many fields it has, so there is nothing to key per object.
-    field_type_ids: HashMap<String, usize>,
     // Membership for `Walked::on_states`, which keeps `/Kids` order in a `Vec`;
     // a `contains` there would make one large radio group quadratic.
     state_seen: HashSet<(Owner, String)>,
@@ -798,20 +876,6 @@ impl Walker<'_> {
             Some(raw) => self.resolve_or_refuse(raw),
             None => Ok(None),
         }
-    }
-
-    fn intern_field_type(&mut self, name: &str) -> usize {
-        if let Some(&id) = self.field_type_ids.get(name) {
-            return id;
-        }
-
-        self.walked.field_types.push(field_type_of(name));
-
-        let id = self.walked.field_types.len() - 1;
-
-        self.field_type_ids.insert(name.to_string(), id);
-
-        id
     }
 
     // Reuses the entry already decoded for the same declaring object.
@@ -972,43 +1036,22 @@ impl Walker<'_> {
 
         // An own declaration settles it in both directions: a `/Tx` leaf under a
         // `/Sig` parent is a text field, not an inherited signature. A `/FT`
-        // that is not a name is malformed and blocks inheritance the way a
-        // non-integer `/Ff` does, rather than falling through to the ancestor.
+        // that is not a name is malformed and blocks inheritance rather than
+        // falling through to the ancestor.
         let own_type = self.entry(dict, "FT")?;
         // An empty name is not a field type for upstream's emitted-row test.
         let own_typed = own_type
             .as_ref()
             .and_then(Object::as_name)
             .is_some_and(|name| !name.is_empty());
-        let field_type = match own_type {
-            Some(object) => object.as_name().map(|name| self.intern_field_type(name)),
-            None => inherited.field_type,
+        let signature = match own_type {
+            Some(object) => object.as_name() == Some("Sig"),
+            None => inherited.signature,
         };
-
-        let signature =
-            field_type.is_some_and(|id| self.walked.field_types[id] == FieldType::Signature);
-
-        let flags = match self.entry(dict, "Ff")? {
-            Some(Object::Integer(bits)) => u32::try_from(bits).ok(),
-            // A non-integer `/Ff` is malformed; upstream drops it too, and this
-            // walk does not decide whether a document is readable.
-            Some(_) => None,
-            None => inherited.flags,
-        };
-
-        // `/MaxLen` (Table 229) and `/Q` (Table 222) take `/Ff`'s
-        // malformed-is-dropped rule. `/Q` is carried raw: mapping an
-        // out-of-range value to "none" here would let it inherit instead.
-        let max_length = match self.entry(dict, "MaxLen")? {
-            Some(Object::Integer(len)) => u32::try_from(len).ok(),
-            Some(_) => None,
-            None => inherited.max_length,
-        };
-
-        let quadding = match self.entry(dict, "Q")? {
-            Some(Object::Integer(q)) => u32::try_from(q).ok(),
-            Some(_) => None,
-            None => inherited.quadding,
+        self.walked.has_signature_field |= signature;
+        let writer_signature = match dict.get("FT").and_then(Object::as_name) {
+            Some(name) => name == "Sig",
+            None => inherited.writer_signature,
         };
 
         // The one attribute §12.7.3.1 does *not* make inheritable, carried down
@@ -1019,7 +1062,7 @@ impl Walker<'_> {
             None => inherited.options,
         };
 
-        // `/V` inherits by the same clause as `/FT` and `/Ff` (§12.7.3.1), so a
+        // `/V` inherits by the same clause as `/FT` (§12.7.3.1), so a
         // leaf typed `/Sig` can take its signature dictionary from an ancestor.
         let own_value = dict.get("V");
         let value = match own_value {
@@ -1028,18 +1071,18 @@ impl Walker<'_> {
         };
 
         // Resolve and decode `/T` as upstream does when deciding field ownership.
-        let title = dict.get("T").and_then(|raw| resolve(self.doc, raw));
-        let partial = title
-            .as_ref()
-            .and_then(Object::as_string)
-            .and_then(field_name)
-            .unwrap_or_default();
+        let title = title_of(self.doc, dict);
+        let partial = title.clone().unwrap_or_default();
         let named = !partial.is_empty();
 
         if let Some(parent) = inherited.parent {
             if named {
                 self.walked.grouping.insert(parent);
             }
+        }
+
+        if let (Some(obj_ref), Some(parent)) = (obj_ref, inherited.parent) {
+            self.walked.parents.entry(obj_ref).or_insert(parent);
         }
 
         let full_name = full_name_of(inherited.parent_name, &partial);
@@ -1064,14 +1107,11 @@ impl Walker<'_> {
                         page: obj_ref.and_then(|r| self.widget_pages.get(&r).copied()),
                         rect: rect_of(self.doc, dict),
                         on_states: names.clone(),
-                        obj_ref,
-                        title: match dict.get("T") {
-                            Some(Object::String(bytes)) => {
-                                Some(String::from_utf8_lossy(bytes).into_owned())
-                            }
-                            _ => None,
-                        },
-                        generates: generates_text(self.doc, dict),
+                        title,
+                        appears: matches!(
+                            dict.get("AP").and_then(|raw| resolve(self.doc, raw)),
+                            Some(Object::Dictionary(ap)) if ap.contains_key("N")
+                        ),
                         hidden: matches!(
                             dict.get("F").and_then(|raw| resolve(self.doc, raw)),
                             Some(Object::Integer(flags)) if flags & HIDDEN_FLAGS != 0
@@ -1085,23 +1125,15 @@ impl Walker<'_> {
             }
         }
 
-        if let Some(obj_ref) = obj_ref {
-            if signature {
-                self.walked.signatures.insert(obj_ref);
-            }
+        if let (Some(obj_ref), Some(options)) = (obj_ref, options) {
+            self.walked.options.insert(obj_ref, options);
+        }
 
-            // Written whatever the attributes resolved to: the entry existing is
-            // how the caller knows this field was reached at all.
-            self.walked.attrs.insert(
-                obj_ref,
-                FieldAttrs {
-                    field_type,
-                    flags,
-                    options,
-                    max_length,
-                    quadding,
-                },
-            );
+        let writer_reads = own_value.is_some() && writer_signature && depth <= WRITER_DEPTH;
+        if let Some(value_ref) = own_value.and_then(Object::as_reference) {
+            if writer_reads {
+                self.walked.writer_refs.insert(value_ref);
+            }
         }
 
         if signature {
@@ -1121,6 +1153,10 @@ impl Walker<'_> {
                 };
 
                 if fresh {
+                    if writer_reads && value.as_reference().is_none() {
+                        let position = self.walked.signature_values.len();
+                        self.walked.writer_direct.insert(position);
+                    }
                     self.walked.signature_values.push((value, obj_ref));
                 }
             }
@@ -1130,14 +1166,12 @@ impl Walker<'_> {
 
         if let Some(kids) = kids.as_ref().and_then(Object::as_array) {
             let inherited = Inherited {
-                field_type,
-                flags,
+                signature,
+                writer_signature,
                 value: own_value
                     .and_then(|raw| raw.as_reference())
                     .or(inherited.value),
                 options,
-                max_length,
-                quadding,
                 parent: obj_ref,
                 parent_name: &full_name,
                 owner,
@@ -1171,154 +1205,11 @@ mod tests {
         PdfDocument::open(path).expect("fixture opens")
     }
 
-    fn field_types_of(fields: &[FormField]) -> HashMap<&str, &FieldType> {
-        fields
-            .iter()
-            .map(|field| (field.full_name.as_str(), &field.field_type))
-            .collect()
-    }
-
     fn resolved_of_fixture(doc: &PdfDocument) -> Resolved {
         let walked = walk(doc, Strictness::Tolerant).expect("a well-formed tree");
         let fields = FormExtractor::extract_fields(doc).expect("fields extract");
 
         resolved_of(&fields, walked)
-    }
-
-    #[test]
-    fn upstream_still_types_an_inherited_signature_as_unknown() {
-        let doc = fixture("form_signature_edge.pdf");
-        let fields = FormExtractor::extract_fields(&doc).expect("fields extract");
-        let types = field_types_of(&fields);
-
-        assert_eq!(
-            types.get("inherited.leaf"),
-            Some(&&FieldType::Unknown(String::new())),
-            "upstream now reads an inherited /FT: {types:?}"
-        );
-    }
-
-    // After the walk resolves them, nothing caller-visible separates an
-    // inherited `/Ff` from an own one, so only this can notice upstream
-    // starting to walk the parent chain itself.
-    #[test]
-    fn upstream_still_reads_field_flags_off_the_own_dictionary() {
-        let doc = fixture("form_flags.pdf");
-        let fields = FormExtractor::extract_fields(&doc).expect("fields extract");
-
-        let inherited = fields
-            .iter()
-            .find(|field| field.full_name == "group.a")
-            .expect("the fixture's inheriting leaf");
-
-        assert_eq!(
-            inherited.flags, None,
-            "upstream now inherits /Ff: {inherited:?}"
-        );
-    }
-
-    #[test]
-    fn carries_field_flags_down_to_a_kid_declaring_none() {
-        let resolved = resolved_of_fixture(&fixture("form_flags.pdf"));
-
-        assert_eq!(
-            resolved.attrs("group.a").and_then(|a| a.flags),
-            Some(0x8000)
-        );
-    }
-
-    #[test]
-    fn an_own_field_flags_overrides_an_inherited_one() {
-        let resolved = resolved_of_fixture(&fixture("form_flags.pdf"));
-
-        assert_eq!(
-            resolved.attrs("group.b").and_then(|a| a.flags),
-            Some(0x10000)
-        );
-    }
-
-    // The whole fallback rule in one assertion: a name the walk never reached
-    // resolves to nothing at all, which is the only thing `field_nif` may
-    // answer from the source's own reading.
-    #[test]
-    fn a_field_the_walk_did_not_reach_resolves_nothing() {
-        let resolved = resolved_of_fixture(&fixture("sample.pdf"));
-
-        assert!(resolved.attrs("absent").is_none());
-    }
-
-    // The other side of it: the walk reached this field and *rejected* its
-    // declaration, so the attribute is absent on a present entry and must not
-    // fall back to upstream's `4294967295`.
-    #[test]
-    fn a_rejected_declaration_resolves_to_a_reached_field_with_no_value() {
-        let resolved = resolved_of_fixture(&fixture("form_metadata.pdf"));
-        let attrs = resolved.attrs("broken").expect("the walk reached it");
-
-        assert_eq!((attrs.max_length, attrs.flags), (None, None));
-    }
-
-    #[test]
-    fn upstream_still_reads_max_length_and_quadding_off_the_own_dictionary() {
-        let doc = fixture("form_metadata.pdf");
-        let fields = FormExtractor::extract_fields(&doc).expect("fields extract");
-
-        let inherited = fields
-            .iter()
-            .find(|field| field.full_name == "limits.a")
-            .expect("the fixture's inheriting leaf");
-
-        assert_eq!(
-            (inherited.max_length, inherited.alignment),
-            (None, None),
-            "upstream now inherits /MaxLen or /Q; delete the resolution, not \
-             this assertion: {inherited:?}"
-        );
-    }
-
-    // Why the walk is authoritative over every field it reached: upstream casts
-    // `/MaxLen` and `/Ff` with a wrapping `i as u32`, so a `-1` comes back as a
-    // length cap and as every flag bit set.
-    #[test]
-    fn upstream_still_wraps_a_negative_max_length_and_field_flags() {
-        let doc = fixture("form_metadata.pdf");
-        let fields = FormExtractor::extract_fields(&doc).expect("fields extract");
-
-        let broken = fields
-            .iter()
-            .find(|field| field.full_name == "broken")
-            .expect("the fixture's malformed field");
-
-        assert_eq!(
-            (broken.max_length, broken.flags),
-            (Some(u32::MAX), Some(u32::MAX)),
-            "upstream now range-checks /MaxLen or /Ff; delete the walk-wins \
-             rule, not this assertion: {broken:?}"
-        );
-    }
-
-    #[test]
-    fn carries_max_length_and_quadding_down_to_a_kid_declaring_none() {
-        let resolved = resolved_of_fixture(&fixture("form_metadata.pdf"));
-        let attrs = resolved.attrs("limits.a").expect("the walk reached it");
-
-        assert_eq!((attrs.max_length, attrs.quadding), (Some(12), Some(1)));
-    }
-
-    #[test]
-    fn an_own_max_length_and_quadding_override_inherited_ones() {
-        let resolved = resolved_of_fixture(&fixture("form_metadata.pdf"));
-        let attrs = resolved.attrs("limits.b").expect("the walk reached it");
-
-        assert_eq!((attrs.max_length, attrs.quadding), (Some(3), Some(2)));
-    }
-
-    // A declared zero must survive as a zero rather than reading as an absence.
-    #[test]
-    fn a_declared_zero_max_length_resolves_as_zero() {
-        let resolved = resolved_of_fixture(&fixture("form_metadata.pdf"));
-
-        assert_eq!(resolved.attrs("amount").and_then(|a| a.max_length), Some(0));
     }
 
     #[test]
@@ -1369,54 +1260,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    // The four names upstream's private `parse_field_type` recognizes, which
-    // `field_type_of` transcribes.
-    #[test]
-    fn upstream_still_maps_the_field_type_names() {
-        let doc = fixture("form_metadata.pdf");
-        let fields = FormExtractor::extract_fields(&doc).expect("fields extract");
-        let types = field_types_of(&fields);
-
-        for (name, declared) in [
-            ("full_name", "Tx"),
-            ("subscribe", "Btn"),
-            ("country", "Ch"),
-            ("legacy", "Barcode"),
-        ] {
-            assert_eq!(
-                types.get(name),
-                Some(&&field_type_of(declared)),
-                "upstream no longer types /FT /{declared} as this walk does: {types:?}"
-            );
-        }
-
-        let doc = fixture("form_signature.pdf");
-        let fields = FormExtractor::extract_fields(&doc).expect("fields extract");
-
-        assert_eq!(
-            field_types_of(&fields).get("signature"),
-            Some(&&field_type_of("Sig"))
-        );
-    }
-
-    #[test]
-    fn carries_the_field_type_down_to_a_kid_declaring_none() {
-        let resolved = resolved_of_fixture(&fixture("form_metadata.pdf"));
-        let attrs = resolved.attrs("typed.text").expect("the walk reached it");
-
-        assert_eq!(attrs.field_type, Some(FieldType::Text));
-    }
-
-    #[test]
-    fn an_own_field_type_overrides_an_inherited_one() {
-        let resolved = resolved_of_fixture(&fixture("form_signature_edge.pdf"));
-        let attrs = resolved
-            .attrs("inherited.typed")
-            .expect("the walk reached it");
-
-        assert_eq!(attrs.field_type, Some(FieldType::Text));
     }
 
     #[test]
@@ -1552,7 +1395,6 @@ mod tests {
                 budget,
                 strictness: Strictness::Tolerant,
                 option_ids: HashMap::new(),
-                field_type_ids: HashMap::new(),
                 state_seen: HashSet::new(),
                 widget_seen: HashSet::new(),
                 widget_pages: HashMap::new(),
@@ -1624,77 +1466,5 @@ mod tests {
             assert_eq!(walk_detached(&bush(3, 2), 15), Ok(()));
             assert_eq!(walk_detached(&bush(3, 2), 14), Err(Refused::TooLarge));
         }
-    }
-
-    #[test]
-    fn an_appearance_shows_no_text_only_when_nothing_could_carry_any() {
-        for blank in [
-            &b""[..],
-            b"q Q",
-            b"/Tx BMC\nEMC\n",
-            b"/Tx <</MCID 0>> BDC q 1 1 0.8 rg 0 0 10 10 re f Q EMC",
-            b"/Tx BMC BT /Helv 10 Tf () Tj ET EMC",
-            b"BT <> Tj < > Tj [() <>] TJ ET",
-            b"q /Do gs /BI gs Q",
-            b"q\0Q <\0> Tj",
-        ] {
-            assert!(!shows_text(blank), "{:?}", String::from_utf8_lossy(blank));
-        }
-
-        for shown in [
-            &b"BT (Kept) Tj ET"[..],
-            b"BT <4B657074> Tj ET",
-            b"BT [(Ke) 20 (pt)] TJ ET",
-            b"BT (Visual) %comment\n Tj ET",
-            b"q % note\n Q",
-            b"q /Fm0 Do Q",
-            b"q/Fm0 Do\nQ",
-            b"BT ( ) Tj ET",
-            b"BT (\\051) Tj ET",
-            b"BT <20> Tj ET",
-            b"BT <4B",
-            b"BT (",
-            b"q BI /W 1 /H 1 ID x EI Q",
-            b"q /Fm0 Do\0Q",
-            b"q /Fm0\0Do Q",
-        ] {
-            assert!(shows_text(shown), "{:?}", String::from_utf8_lossy(shown));
-        }
-    }
-
-    #[test]
-    fn a_widget_redraws_for_its_own_title_alone() {
-        let widget = |title: Option<&str>| Widget {
-            title: title.map(String::from),
-            generates: true,
-            ..Widget::default()
-        };
-
-        assert!(widget(Some("city")).redraws_for("city"));
-        assert!(widget(Some("city")).redraws_for("party.city"));
-        assert!(widget(Some("party.city")).redraws_for("party.city"));
-        assert!(!widget(Some("party")).redraws_for("party.city"));
-        assert!(!widget(Some("\u{FFFD}\u{FFFD}\0b")).redraws_for("b"));
-        assert!(!widget(None).redraws_for("city"));
-
-        let ungenerated = Widget {
-            generates: false,
-            ..widget(Some("city"))
-        };
-        assert!(!ungenerated.redraws_for("city"));
-    }
-
-    #[test]
-    fn a_set_value_claims_every_widget_titled_with_the_name_or_its_last_segment() {
-        let titles = HashMap::from([
-            (String::from("city"), 2),
-            (String::from("party.city"), 1),
-            (String::from("buyer"), 1),
-        ]);
-
-        assert_eq!(claimed_by(&titles, "buyer"), 1);
-        assert_eq!(claimed_by(&titles, "city"), 2);
-        assert_eq!(claimed_by(&titles, "party.city"), 3);
-        assert_eq!(claimed_by(&titles, "absent"), 0);
     }
 }

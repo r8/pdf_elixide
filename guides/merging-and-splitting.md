@@ -17,7 +17,7 @@ change and what they leave behind:
 | Changes the editor | yes | no | yes |
 | Result | the editor, written later | a new PDF binary | the editor, written later |
 | Order of the kept pages | as listed | as listed | unchanged |
-| Content of the pages left out | stays in the written file, unreferenced | left out, unless something still refers to it | stays in the written file, unreferenced |
+| Content of the pages left out | may stay in the written file | left out, unless something still refers to it | may stay in the written file |
 
 `PdfElixide.Editor.keep_pages/2` and `PdfElixide.Editor.delete_page/2` rearrange
 the open document and are covered under
@@ -53,12 +53,8 @@ held every page:
     any other.
   * Pending edits become part of the document. Flatten marks and erased regions
     are drawn, and their warnings stay available from
-    `PdfElixide.Editor.flatten_warnings/1`. Pending redactions are refused
-    instead; see below.
-  * Attachments added before the merge become part of the document. A document
-    that already holds attachments refuses `PdfElixide.Editor.embed_file/4`, so
-    add every attachment either before the merge or after it, not both; see
-    [Attachments](editing.md#attachments).
+    `PdfElixide.Editor.flatten_warnings/1`. Pending redactions are carried out;
+    see [When the text is removed](redaction.md#when-the-text-is-removed).
   * `PdfElixide.Editor.modified?/1` reports `true` until the next full write,
     and an incremental save is refused.
 
@@ -66,80 +62,47 @@ Repeated merges become more expensive as the combined document grows.
 
 ### What a merge keeps
 
-Merged pages keep their content, rotation, media box and crop box. A page that
-had no crop box may report an explicit crop box equal to its media box after
-merging. What belongs to the merged document as a whole is not carried, such as
-its form fields and signatures, bookmarks, named destinations, page labels,
-structure tree, attachments and document information. A resource that several of
-its pages share, such as an embedded font, is written once for each page that
-uses it, so the result can be larger than the two documents together.
+Merged pages keep their content, rotation, page boxes, annotations and layers,
+including fonts and images they take from the other document's page tree. Links
+between merged pages keep working, and form fields stay fillable.
 
-The combined document keeps this editor's declared PDF version, even when the
-merged document declares a later one; see
-[The declared version is not raised to match](encryption.md#the-declared-version-is-not-raised-to-match).
+What belongs to the other document as a whole is not carried: its bookmarks,
+document information, and the structure tree of a tagged document. The merged
+pages of a tagged document therefore read as untagged, without their headings
+and reading order.
+
+**Form fields that share a name with one of this document's fields are kept as
+separate fields under the same name**, each with its own value and widgets.
+`PdfElixide.Form.put_value/3` cannot tell them apart, so rename or flatten the
+fields in one of the documents first if both have to be filled. A field sharing
+its name with an earlier signature field cannot be filled at all.
+
+The combined document declares the later PDF version of the two.
+`PdfElixide.Editor.version/1` still answers the version of the document the
+editor was opened from.
 
 ### When a merge is refused
 
-Some documents are refused with
-`{:error, %PdfElixide.Error{reason: :unsupported}}`, and the editor is left as
-it was:
+These return `{:error, %PdfElixide.Error{reason: :unsupported}}`, and the editor
+is left as it was unless the entry says otherwise:
 
-  * **A page with annotations.** Links, comments and form fields refer to other
-    pages or to the document's form, and a merge would leave them pointing
-    outside the result. Flattening them in that document first with
-    `PdfElixide.Editor.flatten_annotations/1` and `PdfElixide.Form.flatten/1`,
-    then merging the written result, usually removes them; a page where any
-    remain is refused again.
-  * **A page that refers to other pages in any other way**, such as an article
-    thread that continues on another page, a page action that goes to one (by
-    page or by a named destination) or to an article thread, a color separation
-    group or presentation steps. The error names what the page holds.
-  * **A page action that runs JavaScript or acts on form fields or
-    attachments**, such as one that resets, submits or imports form data, hides
-    a field by name, or opens an attachment of that document. Once merged it
-    would act on this document's fields and attachments instead.
-    `PdfElixide.Editor.sanitize/2` removes only document-level JavaScript, so it
-    cannot prepare such a page for merging.
-  * **A page that uses layers (optional content).** The merged document's layer
-    settings are not carried, so a hidden layer would show and the list of
-    layers would be lost.
-  * **A page that takes its fonts, images or other resources from its page
-    tree** rather than declaring them itself. The merged page would lose them.
-  * **A page that declares no resources at all, when this document's page tree
-    declares some.** The merged page would take this document's fonts and images
-    as its own. Such a page merges into a document whose page tree declares
-    none.
-  * **A tagged page, when this document is tagged too.** The page's structure
-    entries would attach its content to this document's structure elements, so
-    assistive technology would read it in the wrong place. A tagged page merges
-    into an untagged document, where its structure is not carried.
-  * **A page with an excessively nested object graph.**
-  * **An editor with a pending redaction**: a region queued with
-    `PdfElixide.Editor.add_redaction/3`, or a page marked with
-    `PdfElixide.Editor.mark_redactions/2` that has redaction annotations. The
-    merge would lose it, and a later `PdfElixide.Editor.apply_redactions/1`
-    would remove nothing. Apply it first, or withdraw a mark with
-    `PdfElixide.Editor.unmark_redactions/2`. A region queued after
-    `PdfElixide.Editor.apply_redactions/1` has run cannot be applied in that
-    editor at all: write it with `PdfElixide.Editor.to_binary/2`, open the
-    result, and redact it there before merging. An editor whose
-    `PdfElixide.Editor.apply_redactions/1` failed is refused too: discard it and
-    reopen the source.
   * **An editor with no pages.** Merge before deleting the last page.
-  * **An editor whose encrypted source stores its XMP metadata unencrypted.**
-    See
-    [What an encrypted source cannot do](encryption.md#what-an-encrypted-source-cannot-do).
+  * **An editor with a redaction that cannot be carried out.** This is the one
+    refusal that can change the editor: earlier pages may already be redacted,
+    so close it and reopen the source. See
+    [What is refused, and why](redaction.md#what-is-refused-and-why).
   * **An editor converted to PDF/A-1** with `PdfElixide.Compliance.convert/3`.
-    The merge would compress the document's XMP metadata, which PDF/A-1 forbids.
+    The merge would raise the document's PDF version, which PDF/A-1 forbids.
     Merge first, then convert; see the [PDF/A conversion](pdf-a-conversion.md)
     guide.
 
-Merging an unencrypted document with no pages changes nothing and succeeds.
+Merging a document with no pages changes nothing and succeeds.
 
-An encrypted document returns `{:error, %PdfElixide.Error{reason: :encrypted}}`,
-even one that opens without a password. Open it as an editor, with its password
-if it needs one, write it with `PdfElixide.Editor.to_binary/2`, and merge the
-result with `PdfElixide.Editor.merge_binary/2`.
+A document that needs a password returns
+`{:error, %PdfElixide.Error{reason: :encrypted}}`. Open it as an editor with its
+password, write it with `PdfElixide.Editor.to_binary/2`, and merge the result
+with `PdfElixide.Editor.merge_binary/2`. An encrypted document that opens without
+a password can be merged directly.
 
 ### Taking only some pages from another document
 
@@ -160,8 +123,7 @@ Editor.close(source)
 #=> :ok
 ```
 
-The extracted pages carry the other editor's pending edits, and the merge
-refuses them for the same reasons it would refuse the whole document.
+The extracted pages carry the other editor's pending edits.
 
 ## Splitting a document
 

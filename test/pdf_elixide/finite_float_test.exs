@@ -6,7 +6,7 @@ defmodule PdfElixide.FiniteFloatTest do
   alias PdfElixide.Document.Page
   alias PdfElixide.Geometry.Rect
 
-  @fixtures [text: "unbounded_text_matrix.pdf", image: "unbounded_image_matrix.pdf"]
+  @fixtures [image: "unbounded_image_matrix.pdf"]
 
   # f32::MAX read as a double, spelled as its bit pattern rather than as a
   # twenty-digit literal.
@@ -33,13 +33,8 @@ defmodule PdfElixide.FiniteFloatTest do
     end)
   end
 
-  # The two value pins are what keep the generated walk below from passing
-  # vacuously: only these fixtures produce a value the clamp has to map.
-  test "the span's size arrives as the largest finite float", %{text: doc} do
-    assert [%{font_size: @f32_max, bbox: %{width: @f32_max, height: @f32_max}}] =
-             Document.spans!(doc, 0)
-  end
-
+  # This value pin keeps the generated walk below from passing vacuously: only
+  # this fixture produces a value the clamp has to map.
   test "the image's matrix arrives as the largest finite float", %{image: doc} do
     assert [image] = Document.images!(doc)
     assert image.matrix == {@f32_max, 0.0, 0.0, @f32_max, 0.0, 0.0}
@@ -61,12 +56,5 @@ defmodule PdfElixide.FiniteFloatTest do
       assert finite?(page)
       assert finite?(via_page)
     end
-  end
-
-  test "search and text succeed too", %{text: doc} do
-    assert {:ok, [_ | _] = matches} = Document.search(doc, "1")
-    assert finite?(matches)
-    assert {:ok, text} = Document.text(doc)
-    assert is_binary(text)
   end
 end

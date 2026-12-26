@@ -21,7 +21,7 @@ use crate::{
     atoms,
     base14::{self, Base14},
     color::{color_from_components, RgbNif},
-    create::{create_from_bytes, decoded, keep_apart},
+    create::{create_from_bytes, decoded},
     editor::OpenedEditor,
     error::{tagged_err, to_nif_err},
     flow::{
@@ -40,6 +40,7 @@ pub struct BuildNif<'a> {
     title: Option<String>,
     author: Option<String>,
     subject: Option<String>,
+    keywords: Option<String>,
     creator: Option<String>,
     page_size: (f64, f64),
     margin_top: f64,
@@ -1320,7 +1321,7 @@ fn ops(
             OpNif::PageLabels(labels) => {
                 let mut range = PageLabelRange::new(0)
                     .with_style(labels.style.into())
-                    .with_start_value(labels.start);
+                    .with_start_value(labels.start.into());
                 range.prefix = labels.prefix;
                 Ok(Op::PageLabels(range))
             }
@@ -1806,6 +1807,9 @@ fn emit(
     if let Some(subject) = meta.subject {
         doc = doc.subject(subject);
     }
+    if let Some(keywords) = meta.keywords {
+        doc = doc.keywords(keywords);
+    }
     if let Some(creator) = meta.creator {
         doc = doc.creator(creator);
     }
@@ -1928,7 +1932,7 @@ fn emit(
         builder.done();
     }
 
-    let pdf = doc.build().map(label_opentype_fonts).map_err(to_nif_err)?;
+    let pdf = doc.build().map_err(to_nif_err)?;
     fill(pdf, fields).map_err(to_nif_err)
 }
 
@@ -2033,8 +2037,6 @@ fn fill(pdf: Vec<u8>, fields: &[FieldNif]) -> pdf_oxide::Result<Vec<u8>> {
     for (name, value) in values {
         editor.set_form_field_value(name, value)?;
     }
-    // A full rewrite drops `/Info`; put it back as the editor's own saves do.
-    editor.resupply_info()?;
     editor.save_to_bytes_with_options(SaveOptions::full_rewrite())
 }
 
@@ -2320,12 +2322,6 @@ fn watermark_rect(
     rotation: f64,
     (center_x, center_y): (f64, f64),
 ) -> [f64; 4] {
-    // Measure the curly quotes that the watermark actually draws.
-    let drawn = text.chars().map(|c| match c {
-        '\'' => '\u{2019}',
-        '`' => '\u{2018}',
-        c => c,
-    });
     let mut ink = [
         f64::INFINITY,
         f64::INFINITY,
@@ -2333,7 +2329,7 @@ fn watermark_rect(
         f64::NEG_INFINITY,
     ];
     let mut pen = 0.0;
-    for c in drawn {
+    for c in text.chars() {
         if let Some([left, bottom, right, top]) = face.bounds(c) {
             ink = [
                 ink[0].min(pen + left),
@@ -2346,7 +2342,7 @@ fn watermark_rect(
     }
     let [left, bottom, right, top] = ink.map(|value| value * size / 1000.0);
 
-    let estimate = text.len() as f64 * size / 2.0;
+    let estimate = text.chars().count() as f64 * size / 2.0;
     // Where the ink's center sits from the box's center before the turn.
     let dx = (left + right) / 2.0 - estimate / 2.0;
     let dy = (bottom + top) / 2.0 - size / 2.0;
@@ -2374,51 +2370,11 @@ fn path_content(shape: Shape) -> PathContent {
     path
 }
 
-// The writer embeds a CFF face as the whole OpenType file but labels it bare
-// CFF. The label is renamed in place, padded so no offset in the file moves.
-// The writer escapes a newline in every string, so the pattern can only open a
-// stream, and it is taken only where that stream holds an OpenType font and
-// ends where its `/Length` says.
-fn label_opentype_fonts(mut pdf: Vec<u8>) -> Vec<u8> {
-    const BARE_CFF: &[u8] = b"/Subtype /CIDFontType0C>>\nstream\n";
-    const OPENTYPE: &[u8] = b"/Subtype /OpenType     >>\nstream\n";
-
-    let mut from = 0;
-    while let Some(found) = pdf[from..]
-        .windows(BARE_CFF.len())
-        .position(|window| window == BARE_CFF)
-        .map(|offset| from + offset)
-    {
-        let data = found + BARE_CFF.len();
-        let ends = stream_length(&pdf[..found])
-            .and_then(|length| pdf.get(data + length..))
-            .is_some_and(|rest| rest.starts_with(b"\nendstream"));
-        if ends && pdf[data..].starts_with(b"OTTO") {
-            pdf[found..data].copy_from_slice(OPENTYPE);
-        }
-        from = data;
-    }
-    pdf
-}
-
-// The `/Length` that opens the dictionary ending at `before`'s end.
-fn stream_length(before: &[u8]) -> Option<usize> {
-    let digits = before
-        .iter()
-        .rev()
-        .take_while(|byte| byte.is_ascii_digit())
-        .count();
-    let (head, number) = before.split_at(before.len() - digits);
-    if !head.ends_with(b"<</Length ") {
-        return None;
-    }
-    std::str::from_utf8(number).ok()?.parse().ok()
-}
-
 struct Meta {
     title: Option<String>,
     author: Option<String>,
     subject: Option<String>,
+    keywords: Option<String>,
     creator: Option<String>,
     open_script: Option<String>,
 }
@@ -2435,6 +2391,7 @@ fn editor_from_builder<'a>(build: BuildNif<'a>) -> NifResult<OpenedEditor> {
         title: build.title,
         author: build.author,
         subject: build.subject,
+        keywords: build.keywords,
         creator: build.creator,
         open_script: build.scripts.open,
     };
@@ -2469,7 +2426,6 @@ fn editor_from_builder<'a>(build: BuildNif<'a>) -> NifResult<OpenedEditor> {
             },
         };
         let ops = ops(op_nifs, &mut faces, &mut pictures, &mut tables)?;
-        keep_apart(pictures.decoded.iter_mut().flatten());
         let notes = std::mem::take(&mut tables.notes.notes);
         let footnotes = Footnotes {
             face: tables.notes.face.unwrap_or_default(),
@@ -2511,15 +2467,13 @@ mod tests {
         geometry::Rect,
         object::Object,
         writer::{
-            form_fields::TextFieldWidget, Annotation, Artifact, ArtifactStyle, DocumentBuilder,
-            EmbeddedFont, FontManager, FreeTextAnnotation, LinkAnnotation, PageSize, PageTemplate,
-            StampAnnotation, StampType, StreamingColumn, StreamingTableConfig, Table, TableCell,
-            TextAnnotation, TextLayout, TextMarkupAnnotation, WatermarkAnnotation,
+            form_fields::TextFieldWidget, Annotation, DocumentBuilder, EmbeddedFont, FontManager,
+            FreeTextAnnotation, LinkAnnotation, PageSize, StampAnnotation, StampType,
+            StreamingColumn, StreamingTableConfig, Table, TableCell, TextAnnotation, TextLayout,
+            TextMarkupAnnotation, WatermarkAnnotation,
         },
         Destination, PdfDocument, TextMarkupType,
     };
-
-    use crate::metadata::read_metadata;
 
     fn fixture(name: &str) -> Vec<u8> {
         let path = format!("{}/../../test/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -2551,6 +2505,7 @@ mod tests {
         let font = EmbeddedFont::from_data(None, DEJAVU_SANS.to_vec()).expect("parses");
         let mut builder = DocumentBuilder::new()
             .tagged_pdf_ua1()
+            .language("en")
             .register_embedded_font("F", font);
         builder
             .page(PageSize::Letter)
@@ -2565,42 +2520,6 @@ mod tests {
 
         assert!(text.contains("Привет top"));
         assert!(!text.contains("Привет tagged"));
-    }
-
-    #[test]
-    fn upstream_still_lists_only_top_level_structure_in_the_parent_tree() {
-        let mut builder = DocumentBuilder::new().tagged_pdf_ua1();
-        builder
-            .page(PageSize::Letter)
-            .element(structure(
-                "L",
-                vec![
-                    structure("LI", vec![text_element("one", "Helvetica", 700.0)]),
-                    structure("LI", vec![text_element("two", "Helvetica", 680.0)]),
-                ],
-            ))
-            .done();
-        let doc = PdfDocument::from_bytes(builder.build().expect("builds")).expect("parses");
-        let entry = |dict: &Object, key: &str| {
-            let value = dict.as_dict().and_then(|dict| dict.get(key)).expect(key);
-            doc.resolve_references(value, 1).expect("resolves")
-        };
-        let root = entry(&doc.catalog().expect("has a catalog"), "StructTreeRoot");
-        let nums = entry(&entry(&root, "ParentTree"), "Nums");
-        let nums = nums.as_array().expect("is an array");
-
-        // Three marked-content IDs on page 0, one entry for them.
-        assert_eq!(nums.len(), 2);
-        assert_eq!(nums[1].as_array().map(Vec::len), Some(1));
-    }
-
-    #[test]
-    fn upstream_still_ignores_keywords_in_the_document_builder() {
-        let mut builder = DocumentBuilder::new().keywords("kw");
-        builder.page(PageSize::Letter).text("Hello").done();
-        let doc = PdfDocument::from_bytes(builder.build().expect("builds")).expect("parses");
-
-        assert_eq!(read_metadata(&doc).keywords, None);
     }
 
     #[test]
@@ -2622,14 +2541,6 @@ mod tests {
         assert!(contains(b"\nS\n"));
         assert!(!contains(b"1 J\n"));
         assert!(!contains(b"1 j\n"));
-    }
-
-    #[test]
-    fn upstream_still_measures_base14_text_with_approximate_widths() {
-        let manager = FontManager::new();
-
-        assert_eq!(manager.char_width('\'', "Helvetica", 1000.0), 222.0);
-        assert_eq!(manager.char_width('—', "Helvetica", 1000.0), 500.0);
     }
 
     // The collection is the fixture's regular face, then its bold.
@@ -2807,34 +2718,6 @@ mod tests {
         assert_eq!(font.glyph_id(0x1D5A0), font.glyph_id(u32::from('A')));
     }
 
-    #[test]
-    fn upstream_still_labels_an_opentype_font_as_bare_cff() {
-        let font = EmbeddedFont::from_data(None, fixture("font_cff_regular.otf")).expect("parses");
-        let mut builder = DocumentBuilder::new().register_embedded_font("F", font);
-        builder
-            .page(PageSize::Letter)
-            .font("F", 12.0)
-            .text("a")
-            .done();
-        let pdf = builder.build().expect("builds");
-        let bare = b"/Subtype /CIDFontType0C>>\nstream\nOTTO";
-
-        assert!(pdf.windows(bare.len()).any(|window| window == bare));
-    }
-
-    #[test]
-    fn only_a_stream_that_ends_at_its_length_is_relabeled() {
-        let stream = |length: usize| {
-            format!("<</Length {length}/Subtype /CIDFontType0C>>\nstream\nOTTOdata\nendstream")
-                .into_bytes()
-        };
-
-        assert!(String::from_utf8(super::label_opentype_fonts(stream(8)))
-            .expect("ascii")
-            .contains("/Subtype /OpenType     >>"));
-        assert_eq!(super::label_opentype_fonts(stream(9)), stream(9));
-    }
-
     fn contains(pdf: &[u8], pattern: &[u8]) -> bool {
         pdf.windows(pattern.len()).any(|window| window == pattern)
     }
@@ -2875,28 +2758,11 @@ mod tests {
     }
 
     #[test]
-    fn upstream_still_writes_no_named_destinations() {
-        let pdf = annotated(1, LinkAnnotation::goto_named(area(), "there"));
-        let doc = PdfDocument::from_bytes(pdf).expect("parses");
-        let catalog = doc.catalog().expect("has a catalog");
-        let catalog = catalog.as_dict().expect("is a dictionary");
-
-        assert!(!catalog.contains_key("Names") && !catalog.contains_key("Dests"));
-    }
-
-    #[test]
     fn upstream_still_drops_the_destination_of_a_link_past_the_last_page() {
         let pdf = annotated(1, LinkAnnotation::goto_page(area(), 1));
 
         assert!(contains(&pdf, b"/Link"));
         assert!(!contains(&pdf, b"/Dest") && !contains(&pdf, b"/A "));
-    }
-
-    #[test]
-    fn upstream_still_writes_a_non_ascii_uri_as_utf16() {
-        let pdf = annotated(1, LinkAnnotation::uri(area(), "https://example.com/ж"));
-
-        assert!(contains(&pdf, b"/URI <FEFF"));
     }
 
     #[test]
@@ -2953,46 +2819,6 @@ mod tests {
             .collect()
     }
 
-    fn text_field_pdf() -> Vec<u8> {
-        let mut builder = DocumentBuilder::new();
-        builder
-            .page(PageSize::Letter)
-            .text_field("name", 72.0, 700.0, 100.0, 12.0, None)
-            .done();
-        builder.build().expect("builds")
-    }
-
-    // The builder and `Form` refuse field text these bytes would misread.
-    #[test]
-    fn upstream_still_writes_a_one_byte_text_string_byte_for_byte() {
-        let bytes = |text: &str| match Object::text_string(text) {
-            Object::String(bytes) => bytes,
-            other => panic!("not a string: {other:?}"),
-        };
-
-        assert_eq!(bytes("a\u{A0}b"), [0x61, 0xA0, 0x62]);
-        assert!(bytes("þÿa").starts_with(&[0xFE, 0xFF, 0x61]));
-    }
-
-    #[test]
-    fn upstream_still_writes_radio_kids_without_a_parent() {
-        let mut builder = DocumentBuilder::new();
-        let buttons = vec![
-            ("card".into(), 72.0, 700.0, 12.0, 12.0),
-            ("cash".into(), 100.0, 700.0, 12.0, 12.0),
-        ];
-        builder
-            .page(PageSize::Letter)
-            .radio_group("pay", buttons, Some("cash".into()))
-            .done();
-        let fields = acroform_fields(builder.build().expect("builds"));
-
-        assert!(fields.iter().any(|field| field.contains_key("AS")));
-        assert!(fields
-            .iter()
-            .all(|field| !field.contains_key("Parent") && !field.contains_key("Kids")));
-    }
-
     #[test]
     fn upstream_still_writes_no_calculation_order() {
         let mut builder = DocumentBuilder::new();
@@ -3027,27 +2853,6 @@ mod tests {
 
         assert!(fields[0].contains_key("FT"));
         assert!(!fields[0].contains_key("F") && !fields[0].contains_key("TU"));
-    }
-
-    #[test]
-    fn upstream_still_ignores_field_property_setters_on_save() {
-        let mut editor = DocumentEditor::from_bytes(text_field_pdf()).expect("parses");
-        editor.set_form_field_max_length("name", 4).expect("sets");
-        editor.set_form_field_alignment("name", 1).expect("sets");
-        editor.set_form_field_flags("name", 4096).expect("sets");
-        let fields = acroform_fields(editor.save_to_bytes().expect("saves"));
-
-        assert!(fields[0].contains_key("FT"));
-        assert!(["MaxLen", "Q", "Ff"]
-            .iter()
-            .all(|key| !fields[0].contains_key(*key)));
-    }
-
-    #[test]
-    fn upstream_still_writes_watermark_text_as_raw_bytes() {
-        let pdf = annotated(1, WatermarkAnnotation::new("é").with_rect(area()));
-
-        assert!(contains(&pdf, "(é) Tj".as_bytes()));
     }
 
     #[test]
@@ -3203,35 +3008,5 @@ mod tests {
         assert_eq!(doc.page_count().expect("counts"), 2);
         assert!(matches!(outline[0].dest, Some(Destination::PageIndex(0))));
         assert!(contains(&pdf, b"/MediaBox [0 0 612 792]"));
-    }
-
-    // Object order varies between builds, so compare the page's content.
-    #[test]
-    fn upstream_still_ignores_the_artifact_separator() {
-        let build = |style: ArtifactStyle| {
-            let template = PageTemplate::new().header(Artifact::left("Top").with_style(style));
-            let mut builder = DocumentBuilder::new().template(template);
-            builder.page(PageSize::Letter).done();
-            let pdf = builder.build().expect("builds");
-            let at = |pattern: &[u8]| {
-                pdf.windows(pattern.len())
-                    .position(|window| window == pattern)
-                    .expect("has a content stream")
-            };
-            pdf[at(b"stream\n")..at(b"endstream")].to_vec()
-        };
-
-        assert_eq!(
-            build(ArtifactStyle::new()),
-            build(ArtifactStyle::new().with_separator(2.0))
-        );
-    }
-
-    // An em dash is 1000 units wide in Helvetica.
-    #[test]
-    fn upstream_still_measures_template_text_with_approximate_widths() {
-        let (width, _) = TextLayout::new().text_bounds("\u{2014}", "Helvetica", 1000.0, 10_000.0);
-
-        assert_eq!(width, 500.0);
     }
 }

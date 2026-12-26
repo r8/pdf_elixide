@@ -1,5 +1,7 @@
 // Page lookups shared by the document, the editor and the renderer.
 
+use std::collections::HashSet;
+
 use pdf_oxide::{
     error::{Error, Result},
     object::Object,
@@ -59,4 +61,45 @@ pub(crate) fn read_crop_box(doc: &PdfDocument, page_index: usize) -> Result<Opti
     }
 
     Ok(Some(corners))
+}
+
+const INHERITABLE: [&str; 4] = ["Resources", "MediaBox", "CropBox", "Rotate"];
+
+pub fn has_inherited_page_attributes(doc: &PdfDocument) -> bool {
+    let root = doc.catalog().ok().and_then(|catalog| {
+        catalog
+            .as_dict()
+            .and_then(|dict| dict.get("Pages"))
+            .cloned()
+    });
+    let mut pending: Vec<Object> = root.into_iter().collect();
+    let mut seen = HashSet::new();
+
+    while let Some(node) = pending.pop() {
+        if let Some(node_ref) = node.as_reference() {
+            if !seen.insert(node_ref) {
+                continue;
+            }
+        }
+
+        let Ok(node) = doc.resolve_object(&node) else {
+            continue;
+        };
+        let Some(dict) = node.as_dict() else {
+            continue;
+        };
+        let Some(kids) = dict
+            .get("Kids")
+            .and_then(|kids| doc.resolve_object(kids).ok())
+        else {
+            continue;
+        };
+
+        if INHERITABLE.iter().any(|key| dict.contains_key(*key)) {
+            return true;
+        }
+        pending.extend(kids.as_array().into_iter().flatten().cloned());
+    }
+
+    false
 }

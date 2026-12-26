@@ -31,15 +31,9 @@ defmodule PdfElixide.RunningRegionsTest do
     do: Enum.map([x, y, width, height], &Float.round(&1, 2))
 
   defp user_space_boxes(doc, index, spans) do
-    page = Document.page!(doc, index)
-    rotation = Page.rotation!(page)
-    media_box = Page.media_box!(page)
+    media_box = doc |> Document.page!(index) |> Page.media_box!()
 
-    for span <- spans do
-      if rotation == 180 or (rotation in [90, 270] and span.rotation != 0.0),
-        do: Rect.to_user_space(span.bbox, rotation, media_box),
-        else: span.bbox
-    end
+    for span <- spans, do: Rect.to_user_space(span.page_bbox, span.page_rotation, media_box)
   end
 
   defp erase_all(doc, path) do
@@ -110,10 +104,10 @@ defmodule PdfElixide.RunningRegionsTest do
   describe "running_regions/1,2 on a folio whose number changes" do
     setup do: %{doc: open(@folios_pdf)}
 
-    test "reports it on every page but the first, whatever the threshold", %{doc: doc} do
+    test "reports it on every page, whatever the threshold", %{doc: doc} do
       for threshold <- [0.8, 1.0] do
         assert texts(Document.running_regions!(doc, threshold: threshold)) ==
-                 Map.new(1..3, &{&1, ["Page #{&1 + 1} of 4"]})
+                 Map.new(0..3, &{&1, ["Page #{&1 + 1} of 4"]})
       end
     end
 
@@ -186,7 +180,8 @@ defmodule PdfElixide.RunningRegionsTest do
       media_box = doc |> Document.page!(0) |> Page.media_box!()
 
       for span <- Document.running_regions!(doc)[0] do
-        [raw] = for s <- Document.spans!(doc, 0), s.text == span.text, do: s.bbox
+        [raw] = for s <- Document.spans!(doc, 0), s.text == span.text, do: s.page_bbox
+        assert span.page_rotation == 180
 
         refute rounded(span.bbox) == rounded(raw)
         assert rounded(Rect.to_user_space(span.bbox, 180, media_box)) == rounded(raw)
@@ -209,7 +204,7 @@ defmodule PdfElixide.RunningRegionsTest do
         raw =
           for span <- Document.spans!(doc, page),
               span.text in ["Internal use", "Annual Summary"],
-              do: rounded(span.bbox)
+              do: rounded(span.page_bbox)
 
         painted = for path <- Document.rects!(written, page), do: rounded(path.bbox)
         assert Enum.sort(painted) == Enum.sort(raw)

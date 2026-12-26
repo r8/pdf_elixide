@@ -18,10 +18,7 @@ defmodule PdfElixide.Document.Metadata do
   `0x80`–`0x9F`, where the PDF glyphs (`0x85` en dash, `0x90` right single
   quote, `0x92` trademark) replace the C1 controls.
 
-  A byte-order-mark-less string that happens to be valid UTF-8 is decoded as
-  UTF-8 rather than as PDFDocEncoding, so a Latin-1 string whose bytes are also
-  well-formed UTF-8 decodes as the latter. A value that decodes to whitespace
-  only is `nil`, as an absent one is.
+  A value that decodes to whitespace only is `nil`, as an absent one is.
 
   ## Fields
 

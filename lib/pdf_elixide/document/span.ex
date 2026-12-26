@@ -18,8 +18,14 @@ defmodule PdfElixide.Document.Span do
   same frame as `:bbox`. It equals `:bbox` when `:rotation` is `0.0`. Use it for
   layout or hit-testing, and use `:bbox` to measure the text along its writing
   axis.
+
+  `:page_rotation` is the page rotation both boxes are already turned by: `0`
+  when they are in raw user space, otherwise the page's `90`, `180` or `270`
+  when they are in the displayed frame. `PdfElixide.Geometry.Rect.to_user_space/3`
+  takes it as it is.
   """
   alias PdfElixide.Color.RGB
+  alias PdfElixide.Document.Page
   alias PdfElixide.Geometry.Rect
 
   @enforce_keys [
@@ -35,6 +41,7 @@ defmodule PdfElixide.Document.Span do
     :monospace?,
     :color,
     :rotation,
+    :page_rotation,
     :char_spacing,
     :word_spacing,
     :horizontal_scaling,
@@ -58,6 +65,7 @@ defmodule PdfElixide.Document.Span do
           monospace?: boolean(),
           color: RGB.t(),
           rotation: float(),
+          page_rotation: Page.rotation(),
           char_spacing: float(),
           word_spacing: float(),
           horizontal_scaling: float(),
@@ -81,6 +89,7 @@ defmodule PdfElixide.Document.Span do
         monospace: monospace,
         color: color,
         rotation: rotation,
+        page_rotation: page_rotation,
         char_spacing: char_spacing,
         word_spacing: word_spacing,
         horizontal_scaling: horizontal_scaling,
@@ -101,6 +110,7 @@ defmodule PdfElixide.Document.Span do
       monospace?: monospace,
       color: color,
       rotation: rotation,
+      page_rotation: page_rotation,
       char_spacing: char_spacing,
       word_spacing: word_spacing,
       horizontal_scaling: horizontal_scaling,

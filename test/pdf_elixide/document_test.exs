@@ -299,9 +299,9 @@ defmodule PdfElixide.DocumentTest do
     end
 
     test "detects headings by default" do
-      doc = Document.open!(@valid_pdf)
+      doc = document_with_heading()
       assert {:ok, markdown} = Document.to_markdown(doc)
-      assert markdown =~ "# Page One"
+      assert markdown =~ "# Chapter One"
     end
 
     test "returns {:error, reason} for a closed document" do
@@ -583,8 +583,8 @@ defmodule PdfElixide.DocumentTest do
     test "wraps each page in a one-based page div rather than joining pages" do
       doc = Document.open!(@valid_pdf)
       assert {:ok, html} = Document.to_html(doc)
-      assert html =~ ~s(<div class="page" data-page="1">)
-      assert html =~ ~s(<div class="page" data-page="3">)
+      assert html =~ ~s(<div class="page" id="page-1" data-page="1">)
+      assert html =~ ~s(<div class="page" id="page-3" data-page="3">)
       refute html =~ ~s(data-page="0")
       refute html =~ "\n---\n"
       refute html =~ "\f"
@@ -600,14 +600,9 @@ defmodule PdfElixide.DocumentTest do
     end
 
     test "detects headings by default" do
-      doc = Document.open!(@valid_pdf)
+      doc = document_with_heading()
       assert {:ok, html} = Document.to_html(doc)
-      assert html =~ "<h1>Page One</h1>"
-    end
-
-    test "returns {:ok, empty} for an encrypted document opened without a password" do
-      doc = Document.open!(@encrypted_pdf)
-      assert {:ok, ""} = Document.to_html(doc)
+      assert html =~ "<h1>Chapter One</h1>"
     end
 
     test "returns {:error, reason} for a closed document" do
@@ -694,8 +689,8 @@ defmodule PdfElixide.DocumentTest do
       # The page wrapper is likewise unstyled, so it gives the positioned spans
       # no containing block to resolve against.
       assert {:ok, all} = Document.to_html(doc, preserve_layout: true)
-      assert all =~ ~s(<div class="page" data-page="1">)
-      refute all =~ ~s(<div class="page" data-page="1" style)
+      assert all =~ ~s(<div class="page" id="page-1" data-page="1">)
+      refute all =~ ~s(<div class="page" id="page-1" data-page="1" style)
     end
 
     test "preserve_layout: true drops tables" do
@@ -929,11 +924,6 @@ defmodule PdfElixide.DocumentTest do
 
       assert Document.to_plain_text!(doc) ==
                Enum.map_join(doc, "\n\n---\n\n", &Page.to_plain_text!/1)
-    end
-
-    test "returns {:ok, empty} for an encrypted document opened without a password" do
-      doc = Document.open!(@encrypted_pdf)
-      assert {:ok, ""} = Document.to_plain_text(doc)
     end
 
     test "returns {:error, reason} for a closed document" do
@@ -1917,17 +1907,6 @@ defmodule PdfElixide.DocumentTest do
       assert_raise FunctionClauseError, fn -> Document.search(doc, untyped(:page)) end
     end
 
-    test "returns {:ok, []} for an encrypted document that was never authenticated" do
-      # Same posture as `text/2`, which answers `""` there.
-      doc = Document.open!(@encrypted_pdf)
-      assert {:ok, []} = Document.search(doc, "Page")
-
-      # A second handle, deliberately: the same-handle sequence is a different
-      # claim and `describe "authenticate/2"` makes it.
-      authenticated = Document.open!(@encrypted_pdf, password: "secret")
-      assert {:ok, [_ | _]} = Document.search(authenticated, "Page")
-    end
-
     test "reports an unparseable pattern on a document with no pages" do
       # The page-less branch answers `[]` without reaching a page, but must still
       # reach upstream, which is where the pattern is compiled.
@@ -2009,7 +1988,7 @@ defmodule PdfElixide.DocumentTest do
   end
 
   describe "a match's boxes" do
-    test "cover the whole span the match sits in, not the matched characters" do
+    test "cover the matched characters, while its spans are whole runs" do
       doc = Document.open!(@search_pdf)
       [span] = Document.spans!(doc, 0) |> Enum.filter(&(&1.text =~ "Widgets"))
       [match] = Document.search!(doc, "Widgets")
@@ -2017,7 +1996,8 @@ defmodule PdfElixide.DocumentTest do
       assert [%Span{} = matched] = match.spans
       assert matched.bbox == span.bbox
       assert matched.text == span.text
-      assert match.bbox == span.bbox
+      assert match.bbox.x > span.bbox.x
+      assert match.bbox.width < span.bbox.width
     end
 
     test "list one box per span for a match crossing spans, with bbox their union" do
@@ -2352,15 +2332,14 @@ defmodule PdfElixide.DocumentTest do
       assert image.bbox == %Rect{x: 12.0, y: 12.0, width: 6.0, height: 6.0}
     end
 
-    test "reports a form-nested image's matrix without the transformation applied to the form" do
+    test "reports a form-nested image's matrix through the transformations around it" do
       doc = Document.open!(@image_placement_pdf)
 
       # Page 1 draws a Form XObject under `2 0 0 2 10 10 cm`; the form's
       # `/Matrix` is `[1 0 0 1 5 5]` and it draws the image under
-      # `100 0 0 100 0 0 cm`. The matrix stops at the form's own frame while the
-      # bbox carries the page's `cm` as well, so the two disagree.
+      # `100 0 0 100 0 0 cm`.
       assert [image] = Document.images!(doc, 1)
-      assert image.matrix == {100.0, 0.0, 0.0, 100.0, 5.0, 5.0}
+      assert image.matrix == {200.0, 0.0, 0.0, 200.0, 20.0, 20.0}
       assert image.bbox == %Rect{x: 20.0, y: 20.0, width: 200.0, height: 200.0}
     end
 
@@ -2521,6 +2500,15 @@ defmodule PdfElixide.DocumentTest do
   end
 
   # Replacing the FIFO can strand cat; kill it on timeout.
+  defp document_with_heading do
+    body = String.duplicate("Body text runs under the heading. ", 8)
+
+    "# Chapter One\n\n#{body}"
+    |> PdfElixide.Editor.from_markdown!()
+    |> PdfElixide.Editor.to_binary!()
+    |> Document.from_binary!()
+  end
+
   defp read_pipe(fifo) do
     port =
       Port.open({:spawn_executable, System.find_executable("cat")}, [
@@ -2559,9 +2547,9 @@ defmodule PdfElixide.DocumentTest do
 
       reader = read_pipe(fifo)
       editor = PdfElixide.Editor.open!(@valid_pdf)
-      assert {:error, %Error{reason: :io}} = PdfElixide.Editor.save(editor, fifo)
+      assert {:ok, ^editor} = PdfElixide.Editor.save(editor, fifo)
       PdfElixide.Editor.close(editor)
-      drain(reader)
+      assert <<"%PDF-", _::binary>> = drain(reader)
 
       assert {:ok, %File.Stat{type: :other}} = File.lstat(fifo)
     end
@@ -2671,7 +2659,7 @@ defmodule PdfElixide.DocumentTest do
 
       assert table.page == 0
       assert table.column_count == 4
-      assert length(table.rows) == 5
+      assert length(table.rows) == 6
       assert table.real_grid?
       assert is_boolean(table.has_header?)
       assert %Rect{} = table.bbox
@@ -2695,13 +2683,13 @@ defmodule PdfElixide.DocumentTest do
       [%Table.Row{} = row | _] = table.rows
       [%Table.Cell{} = cell | _] = row.cells
 
-      assert cell.text == "Age"
+      assert cell.text == "Variable"
       assert cell.colspan == 1
       assert cell.rowspan == 1
       assert is_boolean(cell.header?)
       assert cell.mcids == []
       assert %Rect{} = cell.bbox
-      assert [%Span{text: "Age", page: 0}] = cell.spans
+      assert [%Span{text: "Variable", page: 0}] = cell.spans
     end
 
     test "returns {:ok, []} for a page with no table" do
@@ -2773,10 +2761,10 @@ defmodule PdfElixide.DocumentTest do
       doc = Document.open!(@table_pdf)
       [table] = Document.tables!(doc, 0)
 
-      assert %Table.Cell{text: "Age"} = Table.cell(table, 0, 0)
-      assert %Table.Cell{text: "0.001"} = Table.cell(table, 0, 3)
-      assert %Table.Cell{text: "Sex"} = Table.cell(table, 1, 0)
-      assert %Table.Cell{text: "0.003"} = Table.cell(table, 4, 3)
+      assert %Table.Cell{text: "Variable"} = Table.cell(table, 0, 0)
+      assert %Table.Cell{text: "0.001"} = Table.cell(table, 1, 3)
+      assert %Table.Cell{text: "Sex"} = Table.cell(table, 2, 0)
+      assert %Table.Cell{text: "0.003"} = Table.cell(table, 5, 3)
     end
 
     test "returns nil for an out-of-range row or column" do
@@ -2812,9 +2800,9 @@ defmodule PdfElixide.DocumentTest do
       doc = Document.open!(@table_pdf)
       [table] = Document.tables!(doc, 0)
 
-      assert Table.cell_text(table, 0, 0) == "Age"
-      assert Table.cell_text(table, 0, 3) == "0.001"
-      assert Table.cell_text(table, 4, 0) == "Diabetes"
+      assert Table.cell_text(table, 0, 0) == "Variable"
+      assert Table.cell_text(table, 1, 3) == "0.001"
+      assert Table.cell_text(table, 5, 0) == "Diabetes"
     end
 
     test "returns nil for an out-of-range row or column" do
@@ -2854,7 +2842,7 @@ defmodule PdfElixide.DocumentTest do
       doc = Document.open!(@table_pdf)
       [table] = Document.tables!(doc, 0)
 
-      assert Table.row_count(table) == 5
+      assert Table.row_count(table) == 6
       assert Table.row_count(%{table | rows: []}) == 0
     end
   end
@@ -2863,7 +2851,7 @@ defmodule PdfElixide.DocumentTest do
     test "index by position within a single row" do
       doc = Document.open!(@table_pdf)
       [table] = Document.tables!(doc, 0)
-      row = Table.row(table, 0)
+      row = Table.row(table, 1)
 
       assert %Table.Cell{text: "Age"} = Table.Row.cell(row, 0)
       assert Table.Row.cell_text(row, 1) == "0.042"
@@ -2878,8 +2866,8 @@ defmodule PdfElixide.DocumentTest do
       doc = Document.open!(@table_pdf)
       [table] = Document.tables!(doc, 0)
 
-      assert Enum.count(table) == 5
-      assert Enum.map(table, &Enum.count/1) == [4, 4, 4, 4, 4]
+      assert Enum.count(table) == 6
+      assert Enum.map(table, &Enum.count/1) == [4, 4, 4, 4, 4, 4]
 
       grid = Enum.map(table, fn row -> Enum.map(row, & &1.text) end)
       assert ["Age", "0.042", "0.011", "0.001"] in grid
@@ -2905,7 +2893,7 @@ defmodule PdfElixide.DocumentTest do
       doc = Document.open!(@table_pdf)
       [table] = Document.tables!(doc, 0)
 
-      assert Enum.map(table, & &1) == Enum.map(0..4, &Table.row(table, &1))
+      assert Enum.map(table, & &1) == Enum.map(0..5, &Table.row(table, &1))
       row = Table.row(table, 0)
       assert Enum.map(row, & &1) == Enum.map(0..3, &Table.cell(table, 0, &1))
 
@@ -2919,7 +2907,7 @@ defmodule PdfElixide.DocumentTest do
     test "renders the page and grid shape" do
       doc = Document.open!(@table_pdf)
       [table] = Document.tables!(doc, 0)
-      assert inspect(table) == "#PdfElixide.Document.Table<p0 5x4>"
+      assert inspect(table) == "#PdfElixide.Document.Table<p0 6x4>"
     end
 
     test "marks a table with an explicit header section" do
@@ -2943,7 +2931,7 @@ defmodule PdfElixide.DocumentTest do
       [cell | _] = row.cells
 
       assert inspect(row) == "#PdfElixide.Document.Table.Row<4 cells>"
-      assert inspect(cell) == ~s(#PdfElixide.Document.Table.Cell<"Age">)
+      assert inspect(cell) == ~s(#PdfElixide.Document.Table.Cell<"Variable">)
     end
   end
 
@@ -3108,7 +3096,7 @@ defmodule PdfElixide.DocumentTest do
 
       lines = String.split(text, "\n", trim: true)
       assert length(lines) == Table.row_count(table)
-      assert hd(lines) == "Age       0.042  0.011  0.001"
+      assert hd(lines) == "Variable  Beta   SE     p-Value"
       assert List.last(lines) == "Diabetes  0.694  0.233  0.003"
     end
 
@@ -3166,8 +3154,8 @@ defmodule PdfElixide.DocumentTest do
       [table] = Document.tables!(doc, 0)
       :ok = Table.close(table)
 
-      assert Table.cell_text(table, 0, 0) == "Age"
-      assert Enum.map(table, fn row -> length(row.cells) end) == [4, 4, 4, 4, 4]
+      assert Table.cell_text(table, 0, 0) == "Variable"
+      assert Enum.map(table, fn row -> length(row.cells) end) == [4, 4, 4, 4, 4, 4]
     end
   end
 
@@ -3414,11 +3402,8 @@ defmodule PdfElixide.DocumentTest do
     test "a handle read before authenticating answers correctly afterwards" do
       doc = Document.open!(@encrypted_pdf)
 
-      # Reading first is the point: each of these caches its empty result, and
-      # `search/2` caches into an index nothing evicts.
-      assert {:ok, ""} = Document.text(doc, 0)
-      assert {:ok, []} = Document.chars(doc, 0)
-      assert {:ok, []} = Document.search(doc, "Page")
+      assert {:error, %Error{reason: :encrypted}} = Document.text(doc, 0)
+      assert {:error, %Error{reason: :encrypted}} = Document.search(doc, "Page")
 
       assert {:ok, true} = Document.authenticate(doc, @password)
 
@@ -3429,24 +3414,13 @@ defmodule PdfElixide.DocumentTest do
       assert Document.page_count!(doc) == 3
     end
 
-    test "runs prepared before authenticating are dropped with the document" do
-      # This fills runs even on pages with no pre-authentication matches.
-      doc = Document.open!(@encrypted_pdf)
-      assert :ok = Document.prepare_search(doc)
-      assert {:ok, true} = Document.authenticate(doc, @password)
-
-      fresh = Document.open!(@encrypted_pdf, password: @password)
-      assert [_ | _] = matches = Document.search!(doc, "Page")
-      assert matches == Document.search!(fresh, "Page")
-    end
-
     test "a rejected password leaves the handle as it was" do
       doc = Document.open!(@encrypted_pdf)
-      assert {:ok, []} = Document.search(doc, "Page")
+      assert {:error, %Error{reason: :encrypted}} = Document.search(doc, "Page")
 
       assert {:ok, false} = Document.authenticate(doc, "wrong")
 
-      assert {:ok, []} = Document.search(doc, "Page")
+      assert {:error, %Error{reason: :encrypted}} = Document.search(doc, "Page")
       assert {:ok, true} = Document.authenticate(doc, @password)
       assert {:ok, [_ | _]} = Document.search(doc, "Page")
     end
@@ -3897,10 +3871,9 @@ defmodule PdfElixide.DocumentTest do
       # …while 0xA0-0xFF is Latin-1 as before.
       assert meta.keywords == "café, naïve"
 
-      # /Creator and /Producer take raw UTF-8 and PDF 2.0's EF BB BF BOM like
-      # every other field. The BOM is stripped rather than surviving as a
-      # leading U+FEFF, which `String.trim/1` would keep.
-      assert meta.creator == "Créateur"
+      # UTF-8 only behind PDF 2.0's EF BB BF BOM, which is stripped; without it
+      # the same bytes are PDFDocEncoding.
+      assert meta.creator == "CrÃ©ateur"
       assert meta.producer == "pdf_elixide ✓"
 
       assert meta.creation_date == "D:20240115120000Z"
@@ -4202,8 +4175,7 @@ defmodule PdfElixide.DocumentTest do
       # Asserted as a literal so all of it fails loudly: the /OCGs order is
       # deliberately not alphabetical, "Ascii String" is declared twice, the
       # UTF-16BE and PDFDocEncoded names are the two upstream's own accessor
-      # drops, the U+FEFF on "Cache" is a PDF 2.0 BOM left deliberately
-      # unstripped so the name still matches the filter, and the entry with no
+      # drops, "Cache" is behind a PDF 2.0 BOM, and the entry with no
       # /Name and the one that cannot be resolved are both skipped.
       assert {:ok, names} = Document.layers(doc)
 
@@ -4212,7 +4184,7 @@ defmodule PdfElixide.DocumentTest do
                "NameToken",
                "Ascii String",
                "Ü-Layer",
-               "﻿Cache",
+               "Cache",
                "Ascii String"
              ]
     end

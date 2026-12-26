@@ -71,12 +71,10 @@ defmodule PdfElixide.Document.Page do
   origin](guides/page-geometry.md#page-boxes-and-the-coordinate-origin) for
   inherited boxes, non-zero origins and the coordinate frame.
 
-  A page with no `/MediaBox` anywhere above it, or whose entry is not an array,
-  or is an array of fewer than four elements, is malformed and yields
-  `%PdfElixide.Error{reason: :invalid_pdf}` — no default page size is
-  substituted. One malformation is *not* reported: an element that is not a
-  number reads as `0.0`, so such a page reports a smaller box rather than
-  failing. See `crop_box/1` for the part of the sheet a viewer shows.
+  A page with no `/MediaBox` anywhere above it, or whose entry is not an array
+  of four numbers, reads as US Letter and records a `:spec_violation` warning;
+  see `PdfElixide.Document.structured_warnings/1`. See `crop_box/1` for the
+  part of the sheet a viewer shows.
   """
   @spec media_box(t()) :: {:ok, Rect.t()} | {:error, Error.t()}
   def media_box(%__MODULE__{doc: %Document{ref: ref}, index: index}) do
@@ -100,8 +98,8 @@ defmodule PdfElixide.Document.Page do
 
   Returns `nil` when the box is absent or `null`. A box whose entry is not an
   array, or is an array of fewer than four elements, yields
-  `%PdfElixide.Error{reason: :invalid_pdf}`; as with `media_box/1`, an element
-  that is *not a number* is not reported and reads as `0.0`.
+  `%PdfElixide.Error{reason: :invalid_pdf}`, but an element that is *not a
+  number* is not reported and reads as `0.0`.
 
   The box is reported as declared, so it may extend past the sheet. Extraction
   stops at the two intersected — `visible_box/1` — not at this box. See [What
@@ -132,13 +130,11 @@ defmodule PdfElixide.Document.Page do
   Unlike `crop_box/1` this always answers a box: the media box stands in
   whenever the crop box is absent, `null`, written with fewer than four
   elements, written with an element that is not a number, or leaves nothing
-  once intersected. Only an unreadable `/MediaBox` fails, with
-  `%PdfElixide.Error{reason: :invalid_pdf}`.
+  once intersected.
 
   This is the frame text extraction stops at — see [What the crop box hides from
   extraction](guides/page-geometry.md#what-the-crop-box-hides-from-extraction)
-  for which extractors it bounds. It is not what `render/1,2` draws: on a page
-  with a malformed `/CropBox` the two part. Measure a raster from the `:width`
+  for which extractors it bounds. Measure a raster from the `:width`
   and `:height` of the returned `PdfElixide.Document.RenderedPage`, and see
   "What the raster covers" in the [Rendering](guides/rendering.md) guide.
   """

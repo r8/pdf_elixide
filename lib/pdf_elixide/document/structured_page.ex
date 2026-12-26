@@ -6,8 +6,7 @@ defmodule PdfElixide.Document.StructuredPage do
   `regions` contains `PdfElixide.Document.StructuredPage.Region` structs; see
   that module for grouping and ordering, and
   `t:PdfElixide.Document.StructuredPage.Region.kind/0` for roles. It is `[]` for
-  an encrypted document opened without its password or a page whose content
-  could not be read.
+  a page whose content could not be read.
 
   `width` and `height` are the coordinates of the page's `/MediaBox`
   upper-right corner, not the box's extent, and are not turned for a page's

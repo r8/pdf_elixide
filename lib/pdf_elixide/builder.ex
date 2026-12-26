@@ -77,6 +77,7 @@ defmodule PdfElixide.Builder do
     :title,
     :author,
     :subject,
+    :keywords,
     :creator,
     :page_size,
     :margin_top,
@@ -107,6 +108,7 @@ defmodule PdfElixide.Builder do
           title: String.t() | nil,
           author: String.t() | nil,
           subject: String.t() | nil,
+          keywords: String.t() | nil,
           creator: String.t() | nil,
           page_size: {float(), float()},
           margin_top: float(),
@@ -227,8 +229,8 @@ defmodule PdfElixide.Builder do
   @typedoc """
   Options accepted by `new/1`.
 
-    * `:title`, `:author`, `:subject`, `:creator` — written to the document
-      information dictionary. Each defaults to `nil`, which leaves the entry
+    * `:title`, `:author`, `:subject`, `:keywords`, `:creator` — written to the
+      document information dictionary. Each defaults to `nil`, which leaves the entry
       out.
     * `:page_size` — a `t:PdfElixide.Editor.page_size/0` for every page that
       does not name its own. Defaults to `:letter`.
@@ -246,14 +248,15 @@ defmodule PdfElixide.Builder do
 
   Sizes must be positive, with each page side at most 1.0e18 points, and
   margins non-negative, leaving room on the page. A `:title`, `:author`,
-  `:subject` or `:creator` may not start with `"þÿ"`, `"ÿþ"` or `"ï»¿"`,
-  which read back as a byte-order mark.
+  `:subject`, `:keywords` or `:creator` may not start with `"þÿ"`, `"ÿþ"` or
+  `"ï»¿"`, which read back as a byte-order mark.
   See [Errors](#module-errors) for validation failures.
   """
   @type new_opts :: [
           title: String.t() | nil,
           author: String.t() | nil,
           subject: String.t() | nil,
+          keywords: String.t() | nil,
           creator: String.t() | nil,
           page_size: Editor.page_size(),
           margin_top: number(),
@@ -271,6 +274,7 @@ defmodule PdfElixide.Builder do
     :title,
     :author,
     :subject,
+    :keywords,
     :creator,
     :page_size,
     :margin_top,
@@ -691,10 +695,9 @@ defmodule PdfElixide.Builder do
 
   A value is one line of printable Windows-1252 characters, the ones the
   field's font can draw; any other character raises `ArgumentError`. A
-  tooltip may hold other text too. No text a field writes, its name included,
-  may hold the characters
-  [Text a field cannot hold](guides/forms.md#text-a-field-cannot-hold)
-  lists.
+  tooltip may hold other text too. See
+  [Text a field cannot hold](guides/forms.md#text-a-field-cannot-hold) for the
+  few beginnings no text of a field may have.
   """
   @type text_field_opts :: [
           value: String.t() | nil,
@@ -1032,10 +1035,11 @@ defmodule PdfElixide.Builder do
   @type output_opts :: [
           compress: boolean(),
           garbage_collect: boolean(),
-          encryption: Editor.encryption_opts() | nil
+          encryption: Editor.encryption_opts() | nil,
+          linearize: boolean()
         ]
 
-  @output_opts_keys [:compress, :garbage_collect, :encryption]
+  @output_opts_keys [:compress, :garbage_collect, :encryption, :linearize]
 
   @doc group: "Pages and margins"
   @doc """
@@ -1922,7 +1926,8 @@ defmodule PdfElixide.Builder do
   Draws `text` as a translucent watermark on the current page, or on every
   page.
 
-  `text` is one line of printable ASCII characters. The watermark is drawn
+  `text` is one line of printable Windows-1252 characters: ASCII, Western
+  European letters and common punctuation. The watermark is drawn
   over the page's content as an annotation. See
   [Watermarks](guides/building-documents.md#watermarks) for what that means
   for extraction, editing and printing, and `t:watermark_opts/0` for the
@@ -1933,10 +1938,10 @@ defmodule PdfElixide.Builder do
   @spec watermark(t(), String.t(), watermark_opts()) :: t()
   def watermark(%__MODULE__{} = builder, text, opts \\ [])
       when is_binary(text) and is_list(opts) do
-    if not (text =~ ~r/\A[\x20-\x7E]*\z/ and String.trim(text) != "") do
-      raise ArgumentError,
-            "invalid text, expected one line of printable ASCII characters that are not " <>
-              "all spaces: #{inspect(text)}"
+    text = LayoutOptions.win_ansi!("text", text, "a watermark")
+
+    if String.trim(text) == "" do
+      raise ArgumentError, "invalid text, a watermark needs text other than whitespace"
     end
 
     options = build_watermark_options(opts)
@@ -2313,7 +2318,7 @@ defmodule PdfElixide.Builder do
   end
 
   defp field_name!(builder, name) do
-    name = LayoutOptions.field_text!("name", name)
+    name = LayoutOptions.text_string!("name", name)
 
     cond do
       name == "" ->
@@ -2854,6 +2859,7 @@ defmodule PdfElixide.Builder do
       :title,
       :author,
       :subject,
+      :keywords,
       :creator,
       :page_size,
       :margin_top,
@@ -3037,7 +3043,7 @@ defmodule PdfElixide.Builder do
   end
 
   defp label_prefix!(prefix) do
-    prefix = LayoutOptions.field_text!(:prefix, prefix, "a page label")
+    prefix = LayoutOptions.text_string!(:prefix, prefix)
 
     if String.contains?(prefix, @line_breaks) do
       raise ArgumentError,
@@ -3074,7 +3080,7 @@ defmodule PdfElixide.Builder do
   end
 
   defp title!(label, title) do
-    title = LayoutOptions.field_text!(label, title, "a bookmark title")
+    title = LayoutOptions.text_string!(label, title)
 
     if String.trim(title) == "" do
       raise ArgumentError, "invalid #{label}, a bookmark needs a title other than whitespace"
@@ -3098,6 +3104,7 @@ defmodule PdfElixide.Builder do
       title: text!(:title, Keyword.get(opts, :title)),
       author: text!(:author, Keyword.get(opts, :author)),
       subject: text!(:subject, Keyword.get(opts, :subject)),
+      keywords: text!(:keywords, Keyword.get(opts, :keywords)),
       creator: text!(:creator, Keyword.get(opts, :creator)),
       page_size: page_size!(Keyword.get(opts, :page_size, :letter)),
       font: font,
@@ -3435,7 +3442,9 @@ defmodule PdfElixide.Builder do
   end
 
   defp tooltip!(nil), do: nil
-  defp tooltip!(tooltip) when is_binary(tooltip), do: LayoutOptions.field_text!(:tooltip, tooltip)
+
+  defp tooltip!(tooltip) when is_binary(tooltip),
+    do: LayoutOptions.text_string!(:tooltip, tooltip)
 
   defp tooltip!(tooltip) do
     raise ArgumentError, "invalid :tooltip, expected a string or nil: #{inspect(tooltip)}"
@@ -3459,7 +3468,7 @@ defmodule PdfElixide.Builder do
   defp optional_script!(code, key), do: script!(key, code)
 
   defp script!(label, code) when is_binary(code) do
-    code = LayoutOptions.field_text!(label, code, "a script")
+    code = LayoutOptions.text_string!(label, code)
 
     if String.trim(code) == "" do
       raise ArgumentError,

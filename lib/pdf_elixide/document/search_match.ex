@@ -5,12 +5,11 @@ defmodule PdfElixide.Document.SearchMatch do
 
   `:spans` are the runs of text the match touched, in reading order, each a
   whole `PdfElixide.Document.Span` rather than the extent of the matched
-  characters: a match inside a longer run reports that whole run. `:bbox` is
-  the union of their `:bbox`es, which measure a rotated run along its writing
-  axis and so can miss most of it. Draw from each span's `:page_bbox`, one per
-  run.
+  characters: a match inside a longer run reports that whole run. `:bbox`
+  covers the matched characters where their positions are known, and the whole
+  run otherwise.
 
-  On a rotated page, use each span's `:rotation` to identify its coordinate
+  On a rotated page, use each span's `:page_rotation` to identify its coordinate
   frame; a match's spans may use different frames. See [Rotated pages and
   extracted
   geometry](guides/page-geometry.md#rotated-pages-and-extracted-geometry).

@@ -1,6 +1,5 @@
 use pdf_oxide::{
-    extractors::forms::field_flags, Annotation, AnnotationFlags, AnnotationSubtype, LinkAction,
-    LinkDestination, WidgetFieldType,
+    Annotation, AnnotationFlags, AnnotationSubtype, LinkAction, LinkDestination, WidgetFieldType,
 };
 use rustler::{NifMap, NifStruct, NifTaggedEnum, NifUnitEnum};
 
@@ -107,7 +106,7 @@ impl From<AnnotationSubtype> for SubtypeNif {
 #[derive(NifTaggedEnum, Debug, PartialEq)]
 pub enum LinkDestinationNif {
     Named(String),
-    Explicit(u32, String, Vec<f64>),
+    Explicit(u32, String, Vec<Option<f64>>),
 }
 
 impl From<LinkDestination> for LinkDestinationNif {
@@ -121,7 +120,10 @@ impl From<LinkDestination> for LinkDestinationNif {
             } => LinkDestinationNif::Explicit(
                 page,
                 fit_type,
-                params.into_iter().map(|p| finite64(f64::from(p))).collect(),
+                params
+                    .into_iter()
+                    .map(|p| p.map(|p| finite64(f64::from(p))))
+                    .collect(),
             ),
         }
     }
@@ -137,12 +139,27 @@ pub enum LinkActionNif {
 
 impl From<LinkAction> for LinkActionNif {
     fn from(action: LinkAction) -> Self {
+        let other = |name: &str| LinkActionNif::Other(name.to_string());
+
         match action {
             LinkAction::Uri(uri) => LinkActionNif::Uri(uri),
             LinkAction::GoTo(dest) => LinkActionNif::Goto(dest.into()),
             LinkAction::GoToRemote { file, destination } => {
                 LinkActionNif::GotoRemote(file, destination.map(Into::into))
             }
+            LinkAction::GoToEmbedded { .. } => other("GoToE"),
+            LinkAction::Launch { .. } => other("Launch"),
+            LinkAction::Thread { .. } => other("Thread"),
+            LinkAction::Named(_) => other("Named"),
+            LinkAction::JavaScript(_) => other("JavaScript"),
+            LinkAction::Hide { .. } => other("Hide"),
+            LinkAction::SubmitForm { .. } => other("SubmitForm"),
+            LinkAction::ResetForm { .. } => other("ResetForm"),
+            LinkAction::ImportData { .. } => other("ImportData"),
+            LinkAction::SetOcgState { .. } => other("SetOCGState"),
+            LinkAction::Rendition { .. } => other("Rendition"),
+            LinkAction::Sound { .. } => other("Sound"),
+            LinkAction::Movie { .. } => other("Movie"),
             LinkAction::Other { action_type } => LinkActionNif::Other(action_type),
         }
     }
@@ -159,39 +176,17 @@ pub enum WidgetFieldTypeNif {
     Unknown,
 }
 
-// Upstream's classifier reads Table 226's Radio and Pushbutton bits backwards,
-// so the `/Btn` trio is re-derived here. Which of the three arrives says only
-// that `/FT` was `/Btn`, which is why no `/FT` string is needed.
-fn widget_field_type_nif(
-    field_type: WidgetFieldType,
-    flags: Option<u32>,
-    appearance_state: Option<&str>,
-) -> WidgetFieldTypeNif {
+fn widget_field_type_nif(field_type: WidgetFieldType) -> WidgetFieldTypeNif {
     match field_type {
-        WidgetFieldType::Checkbox { .. }
-        | WidgetFieldType::Radio { .. }
-        | WidgetFieldType::Button => {
-            button_field_type_nif(flags.unwrap_or_default(), appearance_state)
-        }
         WidgetFieldType::Text => WidgetFieldTypeNif::Text,
+        WidgetFieldType::Checkbox { checked } => WidgetFieldTypeNif::Checkbox(checked),
+        WidgetFieldType::Radio { selected } => WidgetFieldTypeNif::Radio(selected),
+        WidgetFieldType::Button => WidgetFieldTypeNif::Button,
         WidgetFieldType::Choice { options, selected } => {
             WidgetFieldTypeNif::Choice(options, selected)
         }
         WidgetFieldType::Signature => WidgetFieldTypeNif::Signature,
         WidgetFieldType::Unknown => WidgetFieldTypeNif::Unknown,
-    }
-}
-
-// The payloads are upstream's, kept identical so only the classification changes.
-fn button_field_type_nif(flags: u32, appearance_state: Option<&str>) -> WidgetFieldTypeNif {
-    if flags & field_flags::PUSH_BUTTON != 0 {
-        WidgetFieldTypeNif::Button
-    } else if flags & field_flags::RADIO != 0 {
-        WidgetFieldTypeNif::Radio(appearance_state.map(String::from))
-    } else {
-        let checked = appearance_state.is_some_and(|state| state != "Off" && !state.is_empty());
-
-        WidgetFieldTypeNif::Checkbox(checked)
     }
 }
 
@@ -255,13 +250,7 @@ pub fn annotation_to_nif(annotation: Annotation, page: usize) -> AnnotationNif {
         border: annotation
             .border
             .map(|border| border.iter().copied().map(finite64).collect()),
-        field_type: annotation.field_type.map(|field_type| {
-            widget_field_type_nif(
-                field_type,
-                annotation.field_flags,
-                annotation.appearance_state.as_deref(),
-            )
-        }),
+        field_type: annotation.field_type.map(widget_field_type_nif),
         field_name: annotation.field_name,
         field_value: annotation.field_value,
         default_value: annotation.default_value,
@@ -298,118 +287,6 @@ mod tests {
             |f| f.locked_contents,
         ),
     ];
-
-    // Reading a fixture is the only way to reach the parser: `field_type` is
-    // what it decides, not what the PDF declares.
-    #[test]
-    fn upstream_still_reads_the_button_flag_bits_backwards() {
-        let doc = PdfDocument::open(format!(
-            "{}/../../test/fixtures/form_flags.pdf",
-            env!("CARGO_MANIFEST_DIR")
-        ))
-        .expect("fixture opens");
-
-        let annotations = doc.get_annotations(0).expect("annotations extract");
-
-        let of = |name: &str| {
-            annotations
-                .iter()
-                .find(|annotation| annotation.field_name.as_deref() == Some(name))
-                .map(|annotation| (annotation.field_flags, annotation.field_type.clone()))
-                .expect("the fixture's widget")
-        };
-
-        assert_eq!(
-            of("push"),
-            (
-                Some(field_flags::PUSH_BUTTON),
-                Some(WidgetFieldType::Radio { selected: None })
-            ),
-            "upstream now reads bit 17 as Pushbutton"
-        );
-
-        assert_eq!(
-            of("radio"),
-            (Some(field_flags::RADIO), Some(WidgetFieldType::Button)),
-            "upstream now reads bit 16 as Radio"
-        );
-    }
-
-    #[test]
-    fn upstream_still_reports_a_destination_page_as_its_object_number() {
-        use pdf_oxide::{
-            geometry::Rect,
-            writer::{DocumentBuilder, LinkAnnotation, PageSize},
-        };
-
-        let mut builder = DocumentBuilder::new();
-        builder
-            .page(PageSize::Letter)
-            .add_annotation(LinkAnnotation::goto_page(
-                Rect::new(72.0, 700.0, 100.0, 12.0),
-                1,
-            ))
-            .done();
-        builder.page(PageSize::Letter).done();
-        let doc = PdfDocument::from_bytes(builder.build().expect("builds")).expect("parses");
-        let annotations = doc.get_annotations(0).expect("annotations extract");
-
-        let Some(LinkDestination::Explicit { page, .. }) = &annotations[0].destination else {
-            panic!("a link with an explicit destination");
-        };
-        assert_ne!(*page, 1);
-    }
-
-    #[test]
-    fn the_button_trio_is_reclassified_from_the_flags() {
-        assert_eq!(
-            button_field_type_nif(field_flags::PUSH_BUTTON, Some("Choice1")),
-            WidgetFieldTypeNif::Button
-        );
-        assert_eq!(
-            button_field_type_nif(field_flags::RADIO, Some("Choice1")),
-            WidgetFieldTypeNif::Radio(Some(String::from("Choice1")))
-        );
-        assert_eq!(
-            button_field_type_nif(0, Some("Yes")),
-            WidgetFieldTypeNif::Checkbox(true)
-        );
-        assert_eq!(
-            button_field_type_nif(0, Some("Off")),
-            WidgetFieldTypeNif::Checkbox(false)
-        );
-        assert_eq!(
-            button_field_type_nif(0, None),
-            WidgetFieldTypeNif::Checkbox(false)
-        );
-    }
-
-    #[test]
-    fn every_other_widget_type_passes_through() {
-        assert_eq!(
-            widget_field_type_nif(WidgetFieldType::Text, Some(field_flags::RADIO), None),
-            WidgetFieldTypeNif::Text
-        );
-        assert_eq!(
-            widget_field_type_nif(WidgetFieldType::Signature, None, None),
-            WidgetFieldTypeNif::Signature
-        );
-        assert_eq!(
-            widget_field_type_nif(WidgetFieldType::Unknown, None, None),
-            WidgetFieldTypeNif::Unknown
-        );
-        assert_eq!(
-            widget_field_type_nif(
-                WidgetFieldType::Choice {
-                    options: vec![String::from("One")],
-                    selected: Some(String::from("One")),
-                },
-                None,
-                None,
-            ),
-            WidgetFieldTypeNif::Choice(vec![String::from("One")], Some(String::from("One")))
-        );
-    }
 
     #[test]
     fn each_flag_bit_sets_exactly_its_own_field() {
@@ -477,37 +354,31 @@ mod tests {
     #[test]
     fn every_annotation_float_crosses_finite() {
         let (inf, ninf, nan) = (f64::INFINITY, f64::NEG_INFINITY, f64::NAN);
-        let annotation = Annotation {
-            annotation_type: "Annot".into(),
-            subtype: Some("Link".into()),
-            subtype_enum: AnnotationSubtype::Link,
-            contents: None,
-            rect: Some([ninf, nan, inf, 1.0]),
-            author: None,
-            creation_date: None,
-            modification_date: None,
-            subject: None,
-            destination: Some(LinkDestination::Explicit {
-                page: 2,
-                fit_type: "XYZ".into(),
-                params: vec![f32::INFINITY, f32::NAN, f32::NEG_INFINITY, 0.5],
-            }),
-            action: None,
-            quad_points: Some(vec![[inf, ninf, nan, 1.0, inf, ninf, nan, 2.0]]),
-            color: Some(vec![inf]),
-            opacity: Some(inf),
-            flags: AnnotationFlags::default(),
-            border: Some([inf, nan, ninf]),
-            interior_color: Some(vec![nan, inf, ninf]),
-            field_type: None,
-            field_name: None,
-            field_value: None,
-            default_value: None,
-            field_flags: None,
-            options: None,
-            appearance_state: None,
-            raw_dict: None,
-        };
+        let doc = PdfDocument::open(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test/fixtures/form_flags.pdf"
+        ))
+        .expect("fixture opens");
+        let mut annotation = doc
+            .get_annotations(0)
+            .expect("annotations extract")
+            .swap_remove(0);
+        annotation.rect = Some([ninf, nan, inf, 1.0]);
+        annotation.destination = Some(LinkDestination::Explicit {
+            page: 2,
+            fit_type: "XYZ".into(),
+            params: vec![
+                Some(f32::INFINITY),
+                Some(f32::NAN),
+                Some(f32::NEG_INFINITY),
+                Some(0.5),
+            ],
+        });
+        annotation.quad_points = Some(vec![[inf, ninf, nan, 1.0, inf, ninf, nan, 2.0]]);
+        annotation.color = Some(vec![inf]);
+        annotation.opacity = Some(inf);
+        annotation.border = Some([inf, nan, ninf]);
+        annotation.interior_color = Some(vec![nan, inf, ninf]);
 
         let nif = annotation_to_nif(annotation, 0);
 
@@ -526,7 +397,7 @@ mod tests {
             Some(LinkDestinationNif::Explicit(
                 2,
                 "XYZ".into(),
-                vec![bound, 0.0, -bound, 0.5]
+                vec![Some(bound), Some(0.0), Some(-bound), Some(0.5)]
             ))
         );
         assert_eq!(

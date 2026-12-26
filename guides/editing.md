@@ -28,80 +28,44 @@ any unsaved edits.
 
 ### Incremental saves
 
-**An incremental save carries field values and document information, and refuses
-everything else.** `PdfElixide.Editor.save(editor, path, incremental: true)`
-appends an update to a verbatim copy of the original file. Only two kinds of
-change reach that update: form field values written with
-`PdfElixide.Form.put_value/3` — see [Saving](forms.md#saving) for that workflow
-— and the `/Info` entries the `PdfElixide.Editor.set_title/2` family sets.
-Everything else counts as pending:
+Pass `incremental: true` to `PdfElixide.Editor.save/3` or
+`PdfElixide.Editor.to_binary/2` to append field values and document information
+to a copy of the original file. See [Saving a form](forms.md#saving).
+The following changes require a full rewrite:
 
   * page deletions and moves
   * page rotations
   * page media and crop boxes
-  * erased regions and queued redaction regions
-  * redaction marks
+  * erased regions
+  * redaction marks, regions and applied redactions
   * annotation and form flatten marks
   * attachments
 
 If the editor holds any of those, the save returns
-`{:error, %PdfElixide.Error{reason: :unsupported}}` naming them, and writes no
-file.
+`{:error, %PdfElixide.Error{reason: :unsupported}}` naming them, and writes
+nothing.
 
 To withdraw pending changes, use `PdfElixide.Editor.clear_erase_regions/2` for a
 page's erased regions, `PdfElixide.Editor.unmark_redactions/2` for its redaction
-mark, or move pages back into their original order. Incremental saving becomes
-available once no unsupported changes remain. Deletions and the other changes
-listed above cannot be withdrawn; reopen the source or write a full rewrite.
+mark, or move pages back into their original order. The other changes listed
+above cannot be withdrawn; reopen the source or write a full rewrite.
 
-**Setting rotation or boxes counts as pending even if the value is unchanged.**
-Restoring the original value or calling `PdfElixide.Editor.rotate_page_by/3`
-with `0` still prevents incremental saving. Only page order is compared with the
-source.
+Setting a rotation or box counts as a change even if its value stays the same,
+so restoring the original value does not help. A flatten mark counts even on an
+empty form.
 
-Marks also count when there is nothing to draw: `PdfElixide.Form.flatten/1` on
-a document with no AcroForm and `PdfElixide.Editor.mark_redactions/2` on a page
-without `/Redact` annotations both prevent incremental saving.
+A full rewrite does not lift the refusal for any change listed above, because an
+incremental update is always appended to the original file.
 
-**A full rewrite in between does not lift the refusal.** An incremental update
-is appended to the *original* file whatever was written since, so the pending
-change would still be missing from it.
+**An editor that has merged another document, been converted to PDF/A or been
+sanitized cannot save incrementally** at all; see
+[Merging documents](merging-and-splitting.md#merging-documents), the
+[PDF/A conversion](pdf-a-conversion.md) guide and
+[Sanitizing](redaction.md#sanitizing).
 
-**An editor built with `PdfElixide.Editor.from_binary/2` cannot save
-incrementally**, and neither can one created with
-`PdfElixide.Editor.from_markdown/2`, `PdfElixide.Editor.from_html/2`,
-`PdfElixide.Editor.from_plain_text/2`, `PdfElixide.Editor.from_images/2` or
-`PdfElixide.Editor.from_builder/1`.
-None of them has a source file to copy, so `incremental: true` returns
-`{:error, %PdfElixide.Error{reason: :unsupported}}` even with no edits or only
-field values. Use `PdfElixide.Editor.open/2` for incremental saving, or write a
-full rewrite.
-
-**An editor opened from a path that is not valid UTF-8 cannot save
-incrementally.** The call returns
-`{:error, %PdfElixide.Error{reason: :unsupported}}` and writes no file. Write a
-full rewrite, or reopen the file under a UTF-8 name.
-
-**An editor that has merged another document, or been converted to PDF/A, cannot
-save incrementally.** Both rebuild the editor from the resulting document, which
-has no source file to append to; see
-[Merging documents](merging-and-splitting.md#merging-documents) and the
-[PDF/A conversion](pdf-a-conversion.md) guide.
-
-**An encrypted source cannot be saved incrementally.** The call returns
-`{:error, %PdfElixide.Error{reason: :unsupported}}`; see
-[Incremental saves](encryption.md#incremental-saves).
-
-**Destructive redaction requires a full rewrite.** Once
-`PdfElixide.Editor.apply_redactions/1` or `PdfElixide.Editor.sanitize/1` has
-run, `incremental: true` is refused because it would leave removed content
-readable. A write with `garbage_collect: false` after a sanitize is also
-refused. See [What is refused, and why](redaction.md#what-is-refused-and-why).
-
-`PdfElixide.Editor.to_binary/2` raises `ArgumentError` for `incremental: true`,
-so use `PdfElixide.Editor.save/3` for incremental writes. Neither writing
-function accepts encryption with `incremental: true`; see
-[Encryption](encryption.md).
+`:encryption` and `:linearize` raise `ArgumentError` with `incremental: true`. A
+source that is already encrypted keeps its encryption; see
+[Incremental saves](encryption.md#incremental-saves) in the Encryption guide.
 
 ## Page structure
 
@@ -133,15 +97,12 @@ changing this one, see
 There are two further limitations:
 
 **Deleting a page is not redaction.** It removes the page from the document's
-page tree, so the written file has one fewer page and nothing displays it — but
-the page's objects and content stream are still in that file as unreferenced
-data, with `garbage_collect: true` as much as without. Anyone reading the bytes
-can recover them. The same is true of a page `PdfElixide.Editor.keep_pages/2`
-drops. Do not use either, or extraction, to remove confidential content; see
+page tree, so nothing displays it, but the page's objects and content stream can
+stay in the written file, whatever `:garbage_collect` is. Anyone reading the
+bytes can recover them. The same is true of a page
+`PdfElixide.Editor.keep_pages/2` drops. Do not use either, or extraction, to
+remove confidential content; see
 [Extraction is not redaction](merging-and-splitting.md#extraction-is-not-redaction).
-If every page is deleted, reopening the written file can discover those orphaned
-page objects again, so this is not a way to create a safely page-less PDF
-either.
 
 **Bookmarks and links are not remapped.** Nothing updates the outline, link
 annotations, named destinations, page labels, the structure tree or a form
@@ -232,12 +193,11 @@ whole page. The page's content is neither moved nor scaled by either setter.
 `PdfElixide.Editor.crop_margins/2` measures from each page's media box as
 `PdfElixide.Editor.media_box/2` reports it, so a media box set earlier in the
 same session counts, and it replaces any crop box a page already has. It reads
-every page before changing any: if one page has no readable `/MediaBox` the call
-returns `{:error, %PdfElixide.Error{reason: :invalid_pdf}}`, and if the margins
-would leave a page with no area it returns
-`{:error, %PdfElixide.Error{reason: :other}}` naming the page — in both cases
-with nothing changed. Give such a page a media box with
-`PdfElixide.Editor.set_media_box/3` first.
+every page before changing any: if the margins would leave a page with no area
+it returns `{:error, %PdfElixide.Error{reason: :other}}` naming the page, with
+nothing changed. A page with no usable `/MediaBox` is measured as US Letter;
+give it one with `PdfElixide.Editor.set_media_box/3` first if it is another
+size.
 
 A box belongs to the page rather than to the position, so it follows the page
 through `PdfElixide.Editor.move_page/3` and survives the deletion of another
@@ -273,16 +233,9 @@ Document.close(doc)
 
 **Erasing is not redaction.** Covered text and images remain in the written
 file; `PdfElixide.Document.text/1` still returns the covered words. Do not use
-it to remove confidential content — `PdfElixide.Editor.apply_redactions/1` is
-the call that removes any, and it removes covered *text* only, leaving images
-and vector graphics where they were. The [Redaction](redaction.md) guide covers
-what each one does and does not take.
-
-**An erase on a page that `PdfElixide.Editor.apply_redactions/1` then rewrites
-is silently dropped** — the whiteout never reaches the output and whatever it
-covered stays visible. Erase in a separate editor, after the redactions have
-been written; see
-[It discards other pending overlays on the page](redaction.md#it-discards-other-pending-overlays-on-the-page).
+it to remove confidential content; the [Redaction](redaction.md) guide covers the
+calls that do. Both can be used on one page, where the whiteout is drawn above a
+redaction's block.
 
 The rectangle covers page content only. Annotations — form widgets, stamps,
 links — remain above it, even when flattened on the same editor. Given an
@@ -307,12 +260,7 @@ bytes
 #=> :ok
 ```
 
-A page with no content stream is left as it is. A page whose content streams are
-stored as an indirect array — a `/Contents` entry that refers to an array object
-rather than holding one — cannot take an overlay, and
-`PdfElixide.Editor.erase_region/3` returns
-`{:error, %PdfElixide.Error{reason: :unsupported}}` for it. Such a page can
-still be rotated, moved, deleted and saved.
+A page with no content stream is left as it is.
 
 Rectangles are in the page's raw, unrotated user space. On a rotated page not
 every extractor reports in that frame; see
@@ -411,30 +359,28 @@ reads them back.
 ### What a write carries
 
 Every write, full rewrite or incremental, carries the source's title, author,
-subject, keywords, creator, producer and both dates whether or not you set any
-of them, re-encoded as described below — `/Info` is one of the two things an
-incremental update carries, per [Saving edits](#saving-edits). Two things do not
-survive: `/Trapped`, which cannot be set — `PdfElixide.Editor.metadata/1`
-reports the source's value until something clears it — and any non-standard
-`/Info` key.
+subject, keywords, creator, producer and creation date whether or not you set
+any of them, re-encoded as described below. `/Trapped` and any non-standard
+`/Info` key, which have no setter, are carried as they are.
 
-`PdfElixide.Editor.sanitize/1` is what clears `/Trapped`. With its default
-`scrub_metadata: true` none of those values are carried, `/Trapped` included,
-and `PdfElixide.Editor.metadata/1` answers `nil` for every field afterwards;
-see [Sanitizing](redaction.md#sanitizing).
+**Changing any of them stamps the modification date.** The write sets `/ModDate`
+to the current time unless you gave a different one with
+`PdfElixide.Editor.set_modification_date/2`. Giving the date the document
+already has counts as giving none, and the current time is written. Passing `nil`
+removes the entry from a document that has one, and writes the current time into
+a document that does not. A write with no document information set keeps the
+source's `/ModDate`. The producer is never stamped: it stays whatever the source named.
 
-Nothing is stamped for you: the producer stays whatever the source named, and
-`/ModDate` is only what you set, so set it yourself when a reader will look at
-it.
+`PdfElixide.Editor.sanitize/1` clears all of it, `/Trapped` included, with its
+default `scrub_metadata: true`, and `PdfElixide.Editor.metadata/1` answers `nil`
+for every field afterwards. A document that had no `/ModDate` still gets one
+from the write; see
+[Sanitizing](redaction.md#sanitizing).
 
 ### Text encoding
 
-ASCII is written as it stands. Anything else is written as UTF-8 behind a
-byte-order mark, the PDF 2.0 spelling (ISO 32000-2 §7.9.2.2), which
-`PdfElixide.Document.metadata/1` decodes and PDF 2.0-aware readers such as
-Poppler decode too. The file's declared version is not raised, so a reader that
-predates PDF 2.0 may show the mark and the raw bytes instead. UTF-16 cannot be
-produced.
+ASCII is written as it stands. Anything else is written in an encoding every PDF
+reader decodes, UTF-16 included where the text needs it.
 
 ### Dates
 
@@ -455,10 +401,14 @@ anything after the date, raises `ArgumentError`.
 
 ### XMP and document identifiers
 
-The XMP packet is not updated: `PdfElixide.Document.xmp_metadata/1` reads back
-what the source carried, and a viewer that prefers XMP over `/Info` shows those
-values rather than the ones you set. The exception is an encrypted write, which
-the [Encryption](encryption.md) guide covers.
+Setting document information also updates the matching entries of the document's
+XMP packet, so a viewer that prefers XMP shows the same values. A document
+without a packet is not given one.
 
-The trailer's `/ID` is dropped by a full rewrite, and a write emits one only
-when `:encryption` is given.
+**In a document opened from an encrypted file, the packet is left as it was**,
+even when it is written without encryption, so it keeps the old values. To
+drop them, call `PdfElixide.Editor.sanitize/2` first, which removes the packet,
+then set the values you want.
+
+The trailer's `/ID` is always written: its first half identifies the document
+and its second half the version of it that was saved.

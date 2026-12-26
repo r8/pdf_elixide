@@ -110,8 +110,7 @@ These are the algorithms that can be checked:
 
 Anything else — another curve, an Ed25519 key, RSA-PSS over SHA-1 — is
 `:unknown`. RSA-PSS is checked with a salt as long as its digest; a signature
-using another permitted salt length is reported `:invalid` rather than
-`:unknown`.
+using another permitted salt length is reported `:unknown`.
 
 Three limits apply whatever the algorithm:
 

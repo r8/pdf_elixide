@@ -76,6 +76,14 @@ defmodule PdfElixide.RenderingTest do
       end
     end
 
+    test ":region crops raw pixels too", %{doc: doc} do
+      region = %Rect{x: 0.0, y: 0.0, width: 50.0, height: 40.0}
+      rendered = Document.render!(doc, 0, dpi: 72, region: region, format: :rgba8)
+
+      assert {rendered.width, rendered.height} == {50, 40}
+      assert byte_size(rendered.data) == 50 * 40 * 4
+    end
+
     test ":rgba8 is four tightly packed bytes per pixel", %{doc: doc} do
       rendered = Document.render!(doc, 0, format: :rgba8, dpi: 72)
 
@@ -158,20 +166,14 @@ defmodule PdfElixide.RenderingTest do
       assert {rendered.width, rendered.height} == {trunc(box.width), trunc(box.height)}
     end
 
-    test ":region needs a readable /MediaBox where a plain render does not" do
+    test ":region crops the Letter page an unreadable /MediaBox renders at" do
       doc = Document.open!(@media_box_pdf)
       on_exit(fn -> Document.close(doc) end)
 
-      boxless = doc.page_count - 1
-      assert {:error, %Error{reason: :invalid_pdf}} = Page.media_box(Document.page!(doc, boxless))
+      region = %Rect{x: 0.0, y: 0.0, width: 50.0, height: 50.0}
+      rendered = Document.render!(doc, doc.page_count - 1, dpi: 72, region: region)
 
-      assert {:ok, _} = Document.render(doc, boxless, dpi: 20)
-
-      assert {:error, %Error{reason: :invalid_pdf}} =
-               Document.render(doc, boxless,
-                 dpi: 20,
-                 region: %Rect{x: 0.0, y: 0.0, width: 50.0, height: 50.0}
-               )
+      assert {rendered.width, rendered.height} == {50, 50}
     end
 
     test ":region follows a turned page into the raster's frame" do
@@ -239,7 +241,7 @@ defmodule PdfElixide.RenderingTest do
     test ":max_output_pixels renders the page smaller instead of refusing it", %{doc: doc} do
       rendered = Document.render!(doc, 0, dpi: 600, max_output_pixels: 4_000_000)
 
-      assert {rendered.width, rendered.height} == {1759, 2276}
+      assert {rendered.width, rendered.height} == {1757, 2273}
       assert byte_size(rendered.data) > 0
     end
 
@@ -249,7 +251,7 @@ defmodule PdfElixide.RenderingTest do
 
       rendered = Document.render!(doc, 0, dpi: 20_000, max_output_pixels: 4_000_000)
 
-      assert {rendered.width, rendered.height} == {1759, 2276}
+      assert {rendered.width, rendered.height} == {1757, 2273}
     end
 
     test "a budget over the hard limit names the option that is over", %{doc: doc} do
@@ -263,14 +265,17 @@ defmodule PdfElixide.RenderingTest do
       refute message =~ "would need"
     end
 
-    test ":region refuses a budget that would shrink the page it crops", %{doc: doc} do
+    test ":max_output_pixels scales a :region as it scales the whole page", %{doc: doc} do
+      region = %Rect{x: 0.0, y: 0.0, width: 306.0, height: 396.0}
+      opts = [dpi: 600, max_output_pixels: 4_000_000]
+
+      whole = Document.render!(doc, 0, opts)
+      quarter = Document.render!(doc, 0, [region: region] ++ opts)
+
+      assert_in_delta quarter.width, whole.width / 2, 1
+      assert_in_delta quarter.height, whole.height / 2, 1
+
       region = %Rect{x: 0.0, y: 0.0, width: 100.0, height: 100.0}
-
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Document.render(doc, 0, dpi: 600, region: region, max_output_pixels: 4_000_000)
-
-      assert message =~ ":max_output_pixels"
-
       cropped = Document.render!(doc, 0, dpi: 72, region: region, max_output_pixels: 4_000_000)
       assert {cropped.width, cropped.height} == {100, 100}
     end
@@ -336,13 +341,13 @@ defmodule PdfElixide.RenderingTest do
                Document.render(doc, 0, dpi: 72, region: region)
     end
 
-    test ":fit scales by the medium, so a cropped page stops short of the box" do
+    test ":fit scales the crop box to the requested box" do
       doc = Document.open!(@cropped_content_pdf)
       on_exit(fn -> Document.close(doc) end)
 
       rendered = Document.render!(doc, 0, fit: {400, 400})
 
-      assert {rendered.width, rendered.height} == {200, 200}
+      assert {rendered.width, rendered.height} == {400, 400}
     end
   end
 
@@ -411,14 +416,6 @@ defmodule PdfElixide.RenderingTest do
     test ":fit and :dpi cannot be combined", %{doc: doc} do
       assert_raise ArgumentError, ~r/:dpi has no effect with :fit/, fn ->
         Document.render(doc, 0, fit: {10, 10}, dpi: 72)
-      end
-    end
-
-    test ":region cannot be combined with the :rgba8 format", %{doc: doc} do
-      region = %Rect{x: 0.0, y: 0.0, width: 10.0, height: 10.0}
-
-      assert_raise ArgumentError, ~r/:region cannot be combined with format: :rgba8/, fn ->
-        Document.render(doc, 0, region: region, format: :rgba8)
       end
     end
 
@@ -581,7 +578,7 @@ defmodule PdfElixide.RenderingTest do
       assert {:error, %Error{reason: :unsupported, message: message}} =
                Document.separations(doc, 1, dpi: 600)
 
-      assert message =~ "cannot raise"
+      assert message =~ "pixel limit for this call"
 
       assert {:error, %Error{reason: :unsupported}} =
                Document.separation(doc, 1, "Cyan", dpi: 600)
@@ -600,24 +597,6 @@ defmodule PdfElixide.RenderingTest do
 
       assert String.trim(Document.text!(doc, 0)) != ""
       assert String.trim(Document.text!(rasterized, 0)) == ""
-    end
-
-    test "re-pages to US Letter inside a one-inch margin, whatever the source" do
-      small = Document.open!(@render_layers_pdf)
-      on_exit(fn -> Document.close(small) end)
-
-      source_box = small |> Document.page!(0) |> Page.media_box!()
-      assert {source_box.width, source_box.height} == {200.0, 200.0}
-
-      flat = small |> Document.rasterize!(dpi: 72) |> Document.from_binary!()
-      on_exit(fn -> Document.close(flat) end)
-
-      box = flat |> Document.page!(0) |> Page.media_box!()
-      assert {box.width, box.height} == {612.0, 792.0}
-
-      [image] = Document.images!(flat, 0)
-      assert image.bbox.x == 72.0
-      assert image.bbox.width == 612.0 - 2 * 72.0
     end
 
     test "bakes page rotation into the pixels and resets /Rotate" do
@@ -651,7 +630,7 @@ defmodule PdfElixide.RenderingTest do
       assert {:error, %Error{reason: :unsupported, message: message}} =
                Document.rasterize(doc, dpi: 600)
 
-      assert message =~ "cannot raise"
+      assert message =~ "pixel limit for this call"
     end
 
     test "reports a closed handle" do

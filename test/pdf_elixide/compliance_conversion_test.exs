@@ -5,6 +5,7 @@ defmodule PdfElixide.ComplianceConversionTest do
   import PdfElixide.Handles
   import PdfElixide.Untyped
 
+  alias PdfElixide.Builder
   alias PdfElixide.Compliance
   alias PdfElixide.Compliance.Conversion
   alias PdfElixide.Compliance.Conversion.Action
@@ -27,16 +28,35 @@ defmodule PdfElixide.ComplianceConversionTest do
   defp types(%Conversion{actions: actions}), do: Enum.map(actions, & &1.type)
   defp codes(list), do: Enum.map(list, & &1.code)
 
+  # Every stream in the file, inflated where it is compressed.
+  defp streams(pdf) do
+    for [_, body] <- Regex.scan(~r/stream\r?\n(.*?)\r?\nendstream/s, pdf) do
+      try do
+        :zlib.uncompress(body)
+      rescue
+        ErlangError -> body
+      end
+    end
+  end
+
+  defp open_binary(bytes) do
+    doc = Document.from_binary!(bytes)
+    on_exit(fn -> Document.close(doc) end)
+    doc
+  end
+
   describe "convert/3" do
     test "reports the document a full write now produces" do
-      editor = open_editor(@sample_pdf)
+      # Every font in `metadata.pdf` is embedded, or it has none.
+      editor = open_editor(@metadata_pdf)
 
       assert {:ok, %Conversion{report: %Report{} = report} = conversion} =
                Compliance.convert(editor, :pdf_a_2b)
 
       assert %Report{standard: :pdf_a_2b, declared: :pdf_a_2b, compliant?: true} = report
-      assert [:added_xmp_metadata, :added_output_intent] = types(conversion)
-      assert [%Action{fixed: "XMP-001"}, %Action{}] = conversion.actions
+      assert [_ | _] = report.unchecked
+      assert [%Action{type: :added_pdfa_identification} | _] = conversion.actions
+      assert :added_output_intent in types(conversion)
       assert conversion.failures == []
 
       assert Compliance.validate!(written(editor), :pdf_a_2b) == report
@@ -94,23 +114,6 @@ defmodule PdfElixide.ComplianceConversionTest do
     end
 
     @tag :tmp_dir
-    test "refuses a compressed write after a PDF/A-1 conversion", %{tmp_dir: dir} do
-      editor = open_editor(@sample_pdf)
-      Compliance.convert!(editor, :pdf_a_1b)
-      path = Path.join(dir, "out.pdf")
-
-      assert {:error, %Error{reason: :unsupported, message: message}} = Editor.to_binary(editor)
-      assert message =~ "compress: false"
-      assert {:error, %Error{reason: :unsupported}} = Editor.save(editor, path)
-
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.save(editor, path, incremental: true)
-
-      assert message =~ "incremental save"
-
-      assert {:ok, pdf} = Editor.to_binary(editor, compress: false)
-      assert :binary.match(pdf, "pdfaid:part") != :nomatch
-    end
 
     test "refuses a merge after a PDF/A-1 conversion" do
       editor = open_editor(@sample_pdf)
@@ -156,52 +159,47 @@ defmodule PdfElixide.ComplianceConversionTest do
       end
     end
 
-    test "refuses a PDF/A-1 declaration it would keep compressed" do
-      converted = open_editor(@sample_pdf)
-      Compliance.convert!(converted, :pdf_a_1b)
-      editor = Editor.from_binary!(Editor.to_binary!(converted, compress: false))
-      on_exit(fn -> Editor.close(editor) end)
+    test "writes and extracts a PDF/A-1 conversion that still complies" do
+      editor = open_editor(@metadata_pdf)
+      assert %Report{compliant?: true} = Compliance.convert!(editor, :pdf_a_1b).report
 
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Compliance.convert(editor, :pdf_a_1b)
-
-      assert message =~ "Nothing has been converted"
-      refute Editor.modified?(editor)
-
-      Editor.sanitize!(editor,
-        scrub_metadata: true,
-        remove_javascript: false,
-        remove_embedded_files: false
-      )
-
-      assert %Report{declared: :pdf_a_1b} = Compliance.convert!(editor, :pdf_a_1b).report
-
-      assert [dict] =
-               Regex.run(
-                 ~r{<<[^>]*/Type\s*/Metadata[^>]*>>},
-                 Editor.to_binary!(editor, compress: false)
-               )
-
-      refute dict =~ "/Filter"
+      for bytes <- [Editor.to_binary!(editor), Editor.extract_pages!(editor, [0])] do
+        assert %Report{compliant?: true, declared: :pdf_a_1b} =
+                 Compliance.validate!(open_binary(bytes), :pdf_a_1b)
+      end
     end
 
-    # `metadata.pdf` carries an uncompressed XMP packet declaring no level.
-    test "refuses a PDF/A-1 declaration it would add to existing metadata" do
+    test "redeclares a document that declares another level" do
+      converted = open_editor(@metadata_pdf)
+      Compliance.convert!(converted, :pdf_a_2b)
+      editor = Editor.from_binary!(Editor.to_binary!(converted))
+      on_exit(fn -> Editor.close(editor) end)
+
+      assert %Report{declared: :pdf_a_3b} = Compliance.convert!(editor, :pdf_a_3b).report
+      assert Compliance.validate!(written(editor), :pdf_a_3b).declared == :pdf_a_3b
+    end
+
+    test "keeps the document information dictionary" do
       editor = open_editor(@metadata_pdf)
+      Compliance.convert!(editor, :pdf_a_2b)
 
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Compliance.convert(editor, :pdf_a_1b)
+      assert Document.metadata!(written(editor)).title == "Test Title"
+    end
 
-      assert message =~ "existing XMP metadata"
-      refute Editor.modified?(editor)
+    test "removes scripts wherever they run" do
+      editor =
+        Builder.new(scripts: [open: "o();"])
+        |> Builder.paragraph([{"x", link: {:script, "a();"}}])
+        |> Builder.page_scripts(open: "p();")
+        |> Builder.text_field("name", %Rect{x: 72.0, y: 600.0, width: 150.0, height: 20.0},
+          scripts: [validate: "v();"]
+        )
+        |> Editor.from_builder!()
 
-      Editor.sanitize!(editor,
-        scrub_metadata: true,
-        remove_javascript: false,
-        remove_embedded_files: false
-      )
+      on_exit(fn -> Editor.close(editor) end)
+      Compliance.convert!(editor, :pdf_a_2b)
 
-      assert %Report{declared: :pdf_a_1b} = Compliance.convert!(editor, :pdf_a_1b).report
+      refute Editor.to_binary!(editor, compress: false) =~ "/JavaScript"
     end
 
     test "lifts the write refusals once the declaration is scrubbed" do
@@ -219,39 +217,6 @@ defmodule PdfElixide.ComplianceConversionTest do
       assert {:ok, _} = Editor.to_binary(editor, encryption: [user_password: @password])
     end
 
-    test "refuses a document declaring another level and leaves the editor unchanged" do
-      converted = open_editor(@sample_pdf)
-      Compliance.convert!(converted, :pdf_a_2b)
-      editor = Editor.from_binary!(Editor.to_binary!(converted))
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Compliance.convert(editor, :pdf_a_3b)
-
-      assert message =~ ":pdf_a_2b"
-      assert message =~ "Nothing has been converted"
-      refute Editor.modified?(editor)
-      assert Compliance.validate!(written(editor), :pdf_a_2b).declared == :pdf_a_2b
-
-      assert {:ok, %Conversion{}} = Compliance.convert(editor, :pdf_a_2b)
-    end
-
-    test "converts to another level once the declaration is removed" do
-      converted = open_editor(@sample_pdf)
-      Compliance.convert!(converted, :pdf_a_2b)
-      editor = Editor.from_binary!(Editor.to_binary!(converted))
-      on_exit(fn -> Editor.close(editor) end)
-
-      Editor.sanitize!(editor,
-        scrub_metadata: true,
-        remove_javascript: false,
-        remove_embedded_files: false
-      )
-
-      assert %Report{declared: :pdf_a_3b} = Compliance.convert!(editor, :pdf_a_3b).report
-      assert Compliance.validate!(written(editor), :pdf_a_3b).declared == :pdf_a_3b
-    end
-
     test "removes JavaScript unless told not to" do
       assert :removed_javascript in types(
                Compliance.convert!(open_editor(@sanitize_pdf), :pdf_a_2b)
@@ -261,7 +226,7 @@ defmodule PdfElixide.ComplianceConversionTest do
         Compliance.convert!(open_editor(@sanitize_pdf), :pdf_a_2b, remove_javascript: false)
 
       refute :removed_javascript in types(conversion)
-      assert [%Failure{code: "CONTENT-002"}] = conversion.failures
+      assert "CONTENT-002" in codes(conversion.failures)
       assert "CONTENT-002" in codes(conversion.report.errors)
     end
 
@@ -323,10 +288,10 @@ defmodule PdfElixide.ComplianceConversionTest do
         )
 
       Compliance.convert!(editor, :pdf_a_1b)
-      written = Editor.to_binary!(editor, compress: false)
+      streams = streams(Editor.to_binary!(editor))
 
-      assert :binary.match(written, profile) != :nomatch
-      assert :binary.match(written, "Artifex") == :nomatch
+      assert profile in streams
+      refute Enum.any?(streams, &(&1 =~ "Artifex"))
     end
 
     test "embeds the ICC profile it is given" do
@@ -335,7 +300,7 @@ defmodule PdfElixide.ComplianceConversionTest do
 
       Compliance.convert!(editor, :pdf_a_2b, icc_profile: profile)
 
-      assert :binary.match(Editor.to_binary!(editor, compress: false), profile) != :nomatch
+      assert profile in streams(Editor.to_binary!(editor))
     end
 
     test "refuses a profile the document's existing output intent would displace" do
@@ -366,17 +331,6 @@ defmodule PdfElixide.ComplianceConversionTest do
 
       assert {:ok, %Conversion{}} = Compliance.convert(editor, :pdf_a_2b)
       refute Document.encrypted?(written(editor))
-    end
-
-    test "refuses a pending redaction and leaves the editor unchanged" do
-      editor = open_editor(@sample_pdf)
-      Editor.add_redaction!(editor, 0, %Rect{x: 0.0, y: 0.0, width: 10.0, height: 10.0})
-
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Compliance.convert(editor, :pdf_a_2b)
-
-      assert message =~ "Nothing has been converted"
-      assert Compliance.validate!(written(editor), :pdf_a_2b).declared == nil
     end
 
     test "refuses an editor with no pages" do

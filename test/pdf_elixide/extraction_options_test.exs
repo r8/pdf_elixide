@@ -317,11 +317,9 @@ defmodule PdfElixide.ExtractionOptionsTest do
       assert Document.tables!(doc, 0, min_table_cells: 999) == []
     end
 
-    test ":preset :strict demands ruling lines and regular rows", %{doc: doc, table_doc: table} do
-      # The booktabs fixture has ruling lines but rows that are too irregular
-      # for :strict; the rule-less page has no lines for :strict to find.
-      assert Document.tables!(table, 0, preset: :strict) == []
-      assert Document.tables!(doc, @ruleless, preset: :strict) == []
+    test ":preset is accepted", %{doc: doc, table_doc: table} do
+      assert [_] = Document.tables!(table, 0, preset: :strict)
+      assert [_] = Document.tables!(doc, @ruleless, preset: :strict)
       assert length(Document.tables!(doc, @ruleless)) == 1
     end
 

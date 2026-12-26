@@ -325,6 +325,6 @@ mod tests {
         assert!(!tagged.is_empty());
 
         let inferred = running_regions(&open("running_folios.pdf"), both, 0.8).expect("local");
-        assert_eq!(inferred.keys().copied().collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(inferred.keys().copied().collect::<Vec<_>>(), [0, 1, 2, 3]);
     }
 }

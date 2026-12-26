@@ -11,6 +11,7 @@ defmodule PdfElixide.FormTest do
   alias PdfElixide.Form
   alias PdfElixide.Form.Field
   alias PdfElixide.Geometry.Rect
+  alias PdfElixide.RawPdf
   alias PdfElixide.Signature
 
   @fixtures Path.join([__DIR__, "..", "fixtures"])
@@ -530,7 +531,7 @@ defmodule PdfElixide.FormTest do
       states = on_states(doc)
 
       assert states["left.x"] == ["S"]
-      assert states["right.x"] == ["S"]
+      assert states["right.x"] == nil
       assert states["left"] == []
       assert states["right"] == []
     end
@@ -562,19 +563,29 @@ defmodule PdfElixide.FormTest do
     test "a widget kid carrying its own /FT is the field the name means" do
       doc = Document.open!(@on_states_pdf)
 
-      # The first reported row owns the duplicated name.
       rows = Enum.filter(Form.fields!(doc), &(&1.name == "copied"))
 
-      assert length(rows) == 3
-      assert Enum.all?(rows, &(&1.on_states == ["B1"]))
+      assert Enum.map(rows, & &1.on_states) == [["B1"], ["B2"], []]
+      assert Form.field!(doc, "copied") == hd(rows)
     end
 
-    test "inline duplicates keep the first field's states" do
+    test "a write reaching a group through its first widget shows on the group" do
+      editor = Editor.open!(@on_states_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+      Form.put_value!(editor, "copied", "B1")
+      values = &for field <- Form.fields!(&1), field.name == "copied", do: field.value
+
+      assert values.(editor) == ["B1", false, "B1"]
+
+      assert editor |> Editor.to_binary!() |> Document.from_binary!() |> values.() ==
+               ["B1", false, "B1"]
+    end
+
+    test "inline duplicates each report their own states" do
       doc = Document.open!(@on_states_pdf)
       rows = Enum.filter(Form.fields!(doc), &(&1.name == "dup"))
 
-      assert length(rows) == 2
-      assert Enum.all?(rows, &(&1.on_states == ["First"]))
+      assert Enum.map(rows, & &1.on_states) == [["First"], ["Second"]]
     end
 
     test "a widget typed with an empty /FT name still belongs to its group" do
@@ -616,8 +627,10 @@ defmodule PdfElixide.FormTest do
     test "widgets kept as separate kids are reported in order, each on its own page" do
       doc = Document.open!(@widgets_pdf)
 
-      assert %Field.Button{rect: nil, on_states: ["Yes", "No"], widgets: [yes, no]} =
-               Form.field!(doc, "pair")
+      assert %Field.Button{on_states: ["Yes", "No"], widgets: [yes, no]} =
+               field = Form.field!(doc, "pair")
+
+      assert field.rect == yes.rect
 
       assert %Field.Widget{page: 0, on_states: ["Yes"]} = yes
       assert %Rect{x: 72.0, y: 650.0, width: 12.0, height: 12.0} = yes.rect
@@ -817,10 +830,11 @@ defmodule PdfElixide.FormTest do
       assert Form.field!(doc, "amount").rect == Form.field!(doc, "full_name").rect
     end
 
-    test "a field whose widget carries the box reports no rect of its own" do
+    test "a field whose widget carries the box reports that box" do
       doc = Document.open!(@metadata_pdf)
 
-      assert %Field.Text{rect: nil} = Form.field!(doc, "split")
+      assert %Field.Text{rect: %Rect{} = rect, widgets: [%{rect: rect}]} =
+               Form.field!(doc, "split")
     end
 
     test "reads the default value through the same model as the value" do
@@ -1071,21 +1085,27 @@ defmodule PdfElixide.FormTest do
       end
     end
 
-    test "raises ArgumentError for text a PDF reader would decode as other characters" do
+    test "raises ArgumentError for text that would read back as a byte-order mark" do
       editor = Editor.open!(@form_pdf)
 
-      for bad <- ["a\u00A0b", "s\u00ADh", "x\u0001y", "þÿabc", ["Canada", "ï»¿x"], "Â£"] do
+      for bad <- ["þÿabc", ["Canada", "ï»¿x"]] do
         assert_raise ArgumentError, ~r/^invalid value for field "full_name", /, fn ->
           Form.put_value(editor, "full_name", bad)
         end
       end
 
-      assert_raise ArgumentError, ~r/a form field cannot hold/, fn ->
-        Form.update_value(editor, "full_name", fn _ -> "a\u00ADb" end)
+      assert_raise ArgumentError, ~r/text starting with/, fn ->
+        Form.update_value(editor, "full_name", fn _ -> "ÿþx" end)
       end
+    end
 
-      assert {:ok, ^editor} = Form.put_value(editor, "full_name", "Jane\tDoe")
-      assert {:ok, ^editor} = Form.put_value(editor, "full_name", "£")
+    test "text outside plain ASCII reads back as written" do
+      for text <- ["Jane\tDoe", "£", "Â£", "a\u00A0b", "s\u00ADh", "x\u0001y", "Марія"] do
+        editor = Editor.open!(@form_pdf)
+        bytes = editor |> Form.put_value!("full_name", text) |> Editor.to_binary!()
+
+        assert bytes |> Document.from_binary!() |> Form.value!("full_name") == text
+      end
     end
   end
 
@@ -1111,6 +1131,114 @@ defmodule PdfElixide.FormTest do
       editor = Editor.open!(@form_pdf)
       assert_raise ArgumentError, fn -> Form.put_value!(editor, "full_name", {:text, "x"}) end
       assert_raise ArgumentError, fn -> Form.put_value!(editor, "full_name", 42) end
+    end
+  end
+
+  describe "fields sharing a name" do
+    setup do
+      editor = Editor.open!(@flatten_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+      Editor.merge!(editor, @flatten_pdf)
+
+      %{editor: editor}
+    end
+
+    test "each reports its own widget", %{editor: editor} do
+      pages = fn source ->
+        for field <- Form.fields!(source),
+            field.name == "full_name",
+            do: Enum.map(field.widgets, & &1.page)
+      end
+
+      assert pages.(editor) == [[0], [2]]
+      assert editor |> Editor.to_binary!() |> Document.from_binary!() |> pages.() == [[0], [2]]
+    end
+
+    test "a write shows on the first alone, as it is saved", %{editor: editor} do
+      Form.put_value!(editor, "full_name", "New")
+      values = &for field <- Form.fields!(&1), field.name == "full_name", do: field.value
+
+      assert values.(editor) == ["New", "John Doe"]
+
+      assert editor |> Editor.to_binary!() |> Document.from_binary!() |> values.() ==
+               ["New", "John Doe"]
+
+      assert Form.export!(editor, :xfdf) =~ "John Doe"
+    end
+  end
+
+  describe "a text field sharing a signature field's name" do
+    setup do
+      field = fn attrs ->
+        RawPdf.page("", "/AcroForm << /Fields [5 0 R] >>", "/Annots [5 0 R]", [
+          "<< /Type /Annot /Subtype /Widget /T (same) /Rect [20 20 40 40] #{attrs} >>"
+        ])
+      end
+
+      editor = Editor.from_binary!(field.("/FT /Sig"))
+      on_exit(fn -> Editor.close(editor) end)
+      Editor.merge_binary!(editor, field.("/FT /Tx /V (second)"))
+
+      %{editor: editor}
+    end
+
+    test "is listed and exported from either source", %{editor: editor} do
+      doc = editor |> Editor.to_binary!() |> Document.from_binary!()
+
+      for source <- [editor, doc] do
+        assert [%Field.Text{name: "same", value: "second"}] = Form.fields!(source)
+        assert Form.export!(source, :xfdf) =~ "second"
+      end
+    end
+
+    test "still leaves the signature field alone on a write", %{editor: editor} do
+      assert {:error, %Error{reason: :not_found}} = Form.put_value(editor, "same", "new")
+    end
+  end
+
+  describe "a write to a field stored inline" do
+    test "is refused, since a save would lose it" do
+      editor = Editor.open!(@on_states_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      for name <- ["inline", "dup"] do
+        assert {:error, %Error{reason: :unsupported}} = Form.put_value(editor, name, true)
+      end
+
+      assert {:error, %Error{reason: :unsupported}} =
+               Form.put_values(editor, [{"yes", false}, {"inline", true}])
+
+      assert Form.value!(editor, "yes") == true
+      refute Editor.modified?(editor)
+    end
+  end
+
+  describe "put_values/2 over a button" do
+    # A write takes one state per widget, the first; a down appearance counts.
+    for {name, appearance, refused} <- [
+          {"several normal states", "/N << /Off 7 0 R /A 7 0 R /B 7 0 R >>", "B"},
+          {"a down appearance alone", "/D << /Off 7 0 R /A 7 0 R >>", "B"}
+        ] do
+      test "applies nothing when it is refused, with #{name}" do
+        pdf =
+          RawPdf.page("", "/AcroForm << /Fields [5 0 R 6 0 R] >>", "/Annots [6 0 R]", [
+            "<< /T (text) /FT /Tx /V (before) >>",
+            "<< /T (box) /FT /Btn /Subtype /Widget /Rect [0 0 30 30] " <>
+              "/AP << #{unquote(appearance)} >> >>",
+            RawPdf.stream("", "/Type /XObject /Subtype /Form /BBox [0 0 30 30]")
+          ])
+
+        editor = Editor.from_binary!(pdf)
+        on_exit(fn -> Editor.close(editor) end)
+
+        assert {:error, %Error{reason: :unsupported}} =
+                 Form.put_values(editor, [{"text", "after"}, {"box", unquote(refused)}])
+
+        assert Form.value!(editor, "text") == "before"
+        refute Editor.modified?(editor)
+
+        assert {:ok, _} = Form.put_values(editor, [{"text", "after"}, {"box", "A"}])
+      end
     end
   end
 
@@ -1575,14 +1703,14 @@ defmodule PdfElixide.FormTest do
     test "removes the AcroForm and the widgets from the written document" do
       editor = Editor.open!(@flatten_pdf)
       doc = Document.open!(@flatten_pdf)
-      assert length(Document.annotations!(doc, 0)) == 3
+      assert length(Document.annotations!(doc, 0)) == 4
 
       {:ok, flattened} = editor |> Form.flatten!() |> Editor.to_binary()
       {:ok, doc} = Document.from_binary(flattened)
 
       assert Form.fields!(doc) == []
-      # Only the widgets go: the fixture's non-widget annotation survives.
-      assert length(Document.annotations!(doc, 0)) == 1
+      # Only the widgets go: the fixture's other annotation survives.
+      assert doc |> Document.annotations!(0) |> Enum.map(& &1.subtype) == [:square]
     end
 
     # The widget assertion distinguishes page remapping from catalog-only removal.
@@ -1645,8 +1773,7 @@ defmodule PdfElixide.FormTest do
   end
 
   describe "flattening a value an earlier editor saved" do
-    @stale "holds a value that flattening could not draw into its appearance"
-    @non_ascii "holds non-ASCII text, which flattening does not draw as written"
+    @unshown "holds characters outside Windows-1252, which flattening may not draw as written"
 
     defp saved(pairs) do
       editor = Editor.open!(@stale_pdf)
@@ -1681,13 +1808,11 @@ defmodule PdfElixide.FormTest do
       {same, []} = @stale_pdf |> Editor.open!() |> Form.put_values!(pairs) |> flattened()
       {reopened, []} = pairs |> saved() |> Editor.from_binary!() |> flattened()
 
-      for {_name, text} <- pairs do
-        assert reopened =~ generated(same, text)
-      end
-
       # `buyer` sizes its text automatically, `address` names ten points.
-      refute generated(reopened, "Jane Doe") =~ "/Helv 10 Tf"
-      assert generated(reopened, "123 Main St") =~ "/Helv 10 Tf"
+      for bytes <- [same, reopened] do
+        refute generated(bytes, "Jane Doe") =~ "/Helv 10 Tf"
+        assert generated(bytes, "123 Main St") =~ "/Helv 10 Tf"
+      end
     end
 
     test "draws nothing for a field that was never filled" do
@@ -1757,57 +1882,50 @@ defmodule PdfElixide.FormTest do
       assert Form.value!(doc, "buyer") == "José"
     end
 
-    test "reports a non-ASCII value it leaves undrawn" do
+    test "draws accented text in the font's own encoding" do
       {bytes, warnings} =
-        [{"buyer", "José"}, {"address", "Zoë"}] |> saved() |> Editor.from_binary!() |> flattened()
+        [{"buyer", "José"}, {"noap", "Zoë"}] |> saved() |> Editor.from_binary!() |> flattened()
 
-      assert warnings == ["field 'address' #{@stale}", "field 'buyer' #{@stale}"]
-      assert generated_count(bytes) == 0
+      assert warnings == []
+
+      {:ok, doc} = Document.from_binary(bytes)
+      text = Document.text!(doc, 0)
+      assert text =~ "José"
+      assert text =~ "Zoë"
     end
 
-    test "reports a non-ASCII value drawn for a field with no appearance" do
-      {_bytes, warnings} = [{"noap", "José"}] |> saved() |> Editor.from_binary!() |> flattened()
+    test "reports a stored value the field's font cannot show" do
+      {_bytes, warnings} =
+        [{"buyer", "Привет"}] |> saved() |> Editor.from_binary!() |> flattened()
 
-      assert warnings == ["field 'noap' #{@non_ascii}"]
+      assert warnings == ["field 'buyer' #{@unshown}"]
     end
 
-    test "reports a password field rather than drawing it" do
+    test "masks a password field" do
       {bytes, warnings} =
         [{"secret", "hunter2"}] |> saved() |> Editor.from_binary!() |> flattened()
 
-      assert warnings == ["field 'secret' #{@stale}"]
+      assert warnings == []
       refute draws?(bytes, "hunter2")
+      assert draws?(bytes, "*******")
     end
 
-    test "reports a field drawn through several widgets, in either editor" do
-      pairs = [{"multi", "Twice"}]
+    test "draws every widget of a field" do
+      {bytes, warnings} = [{"multi", "Twice"}] |> saved() |> Editor.from_binary!() |> flattened()
 
-      {same, same_warnings} =
-        @stale_pdf |> Editor.open!() |> Form.put_values!(pairs) |> flattened()
-
-      {reopened, reopened_warnings} = pairs |> saved() |> Editor.from_binary!() |> flattened()
-
-      assert same_warnings == ["field 'multi' #{@stale}"]
-      assert reopened_warnings == same_warnings
-      refute draws?(same, "Twice")
-      refute draws?(reopened, "Twice")
+      assert warnings == []
+      assert length(Regex.scan(~r/\(Twice\) Tj/, bytes)) == 2
     end
 
     # `wide` spells its name in UTF-16 and `indirect` holds it by reference.
-    test "reports a field its widget does not name in plain bytes, in either editor" do
+    test "draws a field its widget does not name in plain bytes, in either editor" do
       pairs = [{"wide", "Wide"}, {"indirect", "Held"}]
-      expected = ["field 'indirect' #{@stale}", "field 'wide' #{@stale}"]
 
-      {same, same_warnings} =
-        @stale_pdf |> Editor.open!() |> Form.put_values!(pairs) |> flattened()
-
-      {reopened, reopened_warnings} = pairs |> saved() |> Editor.from_binary!() |> flattened()
-
-      assert same_warnings == expected
-      assert reopened_warnings == expected
+      {same, []} = @stale_pdf |> Editor.open!() |> Form.put_values!(pairs) |> flattened()
+      {reopened, []} = pairs |> saved() |> Editor.from_binary!() |> flattened()
 
       for bytes <- [same, reopened], {_name, text} <- pairs do
-        refute draws?(bytes, text)
+        assert draws?(bytes, text)
       end
     end
 
@@ -1819,23 +1937,6 @@ defmodule PdfElixide.FormTest do
       refute draws?(bytes, "Unseen")
     end
 
-    # `boxed` holds its `/Rect` by reference, which `fields/1` still reads.
-    test "reports a field whose widget cannot be given generated text, in either editor" do
-      pairs = [{"boxed", "Boxed"}]
-      expected = ["field 'boxed' #{@stale}"]
-
-      editor = Editor.open!(@stale_pdf)
-      assert %Rect{} = Form.field!(editor, "boxed").rect
-
-      {same, same_warnings} = editor |> Form.put_values!(pairs) |> flattened()
-      {reopened, reopened_warnings} = pairs |> saved() |> Editor.from_binary!() |> flattened()
-
-      assert same_warnings == expected
-      assert reopened_warnings == expected
-      refute draws?(same, "Boxed")
-      refute draws?(reopened, "Boxed")
-    end
-
     test "draws a value whose appearance holds only an empty text operand" do
       {bytes, warnings} =
         [{"emptied", "First"}] |> saved() |> Editor.from_binary!() |> flattened()
@@ -1844,59 +1945,52 @@ defmodule PdfElixide.FormTest do
       assert draws?(bytes, "First")
     end
 
-    # The second `twin` shows `Other`; a redraw of the first would replace it.
-    test "leaves a field whose name a second field repeats" do
-      {bytes, warnings} = [{"twin", "First"}] |> saved() |> Editor.from_binary!() |> flattened()
+    # The second `twin` and the second `claimed` show text of their own, and the
+    # other `city` is blank.
+    test "draws only the field that was filled when another widget shares its name" do
+      for {name, other} <- [{"twin", "Other"}, {"claimed", "Stray"}, {"party.city", nil}] do
+        {bytes, warnings} = [{name, "First"}] |> saved() |> Editor.from_binary!() |> flattened()
 
-      assert warnings == ["field 'twin' #{@stale}"]
-      refute draws?(bytes, "First")
-      assert generated_count(bytes) == 0
-    end
-
-    # A second `claimed` widget sits in the page's annotations and in no field.
-    test "leaves a field whose name a widget outside the form carries" do
-      {bytes, warnings} =
-        [{"claimed", "First"}] |> saved() |> Editor.from_binary!() |> flattened()
-
-      assert warnings == ["field 'claimed' #{@stale}"]
-      refute draws?(bytes, "First")
-      assert generated_count(bytes) == 0
-    end
-
-    test "leaves a field whose last name segment another field shares" do
-      {bytes, warnings} =
-        [{"party.city", "Raleigh"}] |> saved() |> Editor.from_binary!() |> flattened()
-
-      assert warnings == ["field 'party.city' #{@stale}"]
-      refute draws?(bytes, "Raleigh")
+        assert warnings == []
+        assert length(Regex.scan(~r/\(First\) Tj/, bytes)) == 1
+        assert is_nil(other) or draws?(bytes, other)
+      end
     end
   end
 
   describe "flatten warnings for a value set in the same editor" do
-    test "name a field holding non-ASCII text, before the write and after it" do
+    test "name a field with a widget the value does not reach" do
       editor = Editor.open!(@stale_pdf)
       on_exit(fn -> Editor.close(editor) end)
 
-      Form.put_value!(editor, "buyer", "José")
+      Form.put_value!(editor, "multi", "Twice")
       assert Editor.flatten_warnings!(editor) == []
 
       Form.flatten!(editor)
-      expected = ["field 'buyer' holds non-ASCII text, which flattening does not draw as written"]
+
+      expected = [
+        "field 'multi' holds a value that flattening could not draw into its appearance"
+      ]
+
       assert Editor.flatten_warnings!(editor) == expected
 
-      Editor.to_binary!(editor)
+      refute Editor.to_binary!(editor, compress: false) =~ "(Twice) Tj"
       Editor.to_binary!(editor)
       assert Editor.flatten_warnings!(editor) == expected
+
+      Form.put_value!(editor, "multi", nil)
+      assert Editor.flatten_warnings!(editor) == []
     end
 
-    test "follow the value: a later ASCII one withdraws the warning" do
+    test "report text the font cannot show once the write tries it" do
       editor = Editor.open!(@stale_pdf)
       on_exit(fn -> Editor.close(editor) end)
 
-      editor |> Form.flatten!() |> Form.put_value!("buyer", "José")
-      assert [_warning] = Editor.flatten_warnings!(editor)
+      editor |> Form.put_value!("buyer", "Привет") |> Form.flatten!() |> Editor.to_binary!()
+      assert [warning] = Editor.flatten_warnings!(editor)
+      assert warning =~ "U+041F"
 
-      Form.put_value!(editor, "buyer", "Jose")
+      editor |> Form.put_value!("buyer", "Jose") |> Editor.to_binary!()
       assert Editor.flatten_warnings!(editor) == []
     end
 
@@ -1940,7 +2034,7 @@ defmodule PdfElixide.FormTest do
       editor = Editor.open!(@stale_pdf)
       on_exit(fn -> Editor.close(editor) end)
 
-      editor |> Form.put_value!("buyer", "José") |> Form.flatten!(1)
+      editor |> Form.put_value!("multi", "Twice") |> Form.flatten!(1)
 
       assert Editor.flatten_warnings!(editor) == []
     end

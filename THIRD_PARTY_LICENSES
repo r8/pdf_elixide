@@ -13,9 +13,9 @@ those direct dependencies, with the shortest chain that pulls it in.
 Crates on the targets the precompiled binaries are built for:
 
   Direct dependencies:                          23
-  Reached only through the upstream libraries:  150
-  Reached through at least one other:           72
-  Total:                                        245
+  Reached only through the upstream libraries:  140
+  Reached through at least one other:           73
+  Total:                                        236
 
 Where a crate offers a choice of licences, it is used under the one named
 after "Used under". The Elixir packages this library depends on are not
@@ -31,7 +31,7 @@ Bundled data
 Data files compiled into the library alongside the code.
 
 1. DejaVu Sans and DejaVu Sans Bold fonts
-   Reached through: pdf_oxide 0.3.78 (upstream), src/fonts/assets/
+   Reached through: pdf_oxide 0.3.82 (upstream), src/fonts/assets/
    Licence: Bitstream Vera Fonts licence, with the DejaVu changes in
    the public domain:
 
@@ -69,7 +69,7 @@ Data files compiled into the library alongside the code.
    Licence: CC0 1.0 Universal (public domain dedication).
 
 3. sRGB colour profile compiled into pdf_oxide
-   Reached through: pdf_oxide 0.3.78 (upstream),
+   Reached through: pdf_oxide 0.3.82 (upstream),
    src/compliance/srgb_profile_placeholder.bin
    This file is byte-identical to iccprofiles/srgb.icc from Ghostscript,
    Copyright Artifex Software 2011, which Artifex distributes under the
@@ -81,7 +81,7 @@ Data files compiled into the library alongside the code.
    profile (item 2) to every conversion.
 
 4. ICC profiles compiled into hayro-jpeg2000
-   Reached through: hayro-jpeg2000 0.4.0 (via pdf_oxide (upstream))
+   Reached through: hayro-jpeg2000 0.6.0 (via pdf_oxide (upstream))
    ProPhoto-v2-micro.icc, CGATS001Compat-v2-micro.icc and LAB.icc.
    Licence: CC0 1.0 Universal (public domain dedication), per the
    crate's assets/README.md.
@@ -107,495 +107,477 @@ Data files compiled into the library alongside the code.
 Crates
 ==============================================================================
 
-adler2 2.0.1 — MIT (of 0BSD OR MIT OR Apache-2.0) — via image, office_oxide (upstream), pdf_oxide (upstream) — [6]
+adler2 2.0.1 — MIT (of 0BSD OR MIT OR Apache-2.0) — via image, office_oxide (upstream), pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> image -> png -> miniz_oxide -> adler2
-aead 0.6.1 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream), pkcs5 — [6]
+aead 0.6.1 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream), pkcs5 — [7]
   pdf_elixide_nif -> pkcs5 -> aes-gcm -> aead
-aes 0.9.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream), pkcs5 — [6]
+aes 0.9.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream), pkcs5 — [7]
   pdf_elixide_nif -> pdf_oxide -> aes
-aes-gcm 0.11.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream), pkcs5 — [6]
+aes-gcm 0.11.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream), pkcs5 — [7]
   pdf_elixide_nif -> pkcs5 -> aes-gcm
-aho-corasick 1.1.4 — MIT (of Unlicense OR MIT) — via pdf_oxide (upstream) — [6]
+aho-corasick 1.1.4 — MIT (of Unlicense OR MIT) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> regex -> aho-corasick
-alloc-no-stdlib 3.0.0 — BSD-3-Clause — via pdf_oxide (upstream) — [3]
+alloc-no-stdlib 3.0.0 — BSD-3-Clause — via pdf_oxide (upstream) — [4]
   pdf_elixide_nif -> pdf_oxide -> brotli -> alloc-no-stdlib
-alloc-stdlib 0.3.0 — BSD-3-Clause — via pdf_oxide (upstream) — [3]
+alloc-stdlib 0.3.0 — BSD-3-Clause — via pdf_oxide (upstream) — [4]
   pdf_elixide_nif -> pdf_oxide -> brotli -> alloc-stdlib
-anstream 1.0.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
-  pdf_elixide_nif -> pdf_oxide -> env_logger -> anstream
-anstyle 1.0.14 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
-  pdf_elixide_nif -> pdf_oxide -> env_logger -> anstyle
-anstyle-parse 1.0.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
-  pdf_elixide_nif -> pdf_oxide -> env_logger -> anstream -> anstyle-parse
-anstyle-query 1.1.5 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
-  pdf_elixide_nif -> pdf_oxide -> env_logger -> anstream -> anstyle-query
-anstyle-wincon 3.0.11 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
-  pdf_elixide_nif -> pdf_oxide -> env_logger -> anstream -> anstyle-wincon
-arrayref 0.3.9 — BSD-2-Clause — via pdf_oxide (upstream) — [2]
+arrayref 0.3.9 — BSD-2-Clause — via pdf_oxide (upstream) — [3]
   pdf_elixide_nif -> pdf_oxide -> tiny-skia -> arrayref
-arrayvec 0.7.6 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
-  pdf_elixide_nif -> pdf_oxide -> taffy -> arrayvec
-asn1-rs 0.7.2 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+arrayvec 0.7.6 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
+  pdf_elixide_nif -> pdf_oxide -> tiny-skia -> arrayvec
+asn1-rs 0.7.2 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> x509-parser -> asn1-rs
-asn1-rs-derive 0.6.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+asn1-rs-derive 0.6.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> x509-parser -> asn1-rs -> asn1-rs-derive
-asn1-rs-impl 0.2.0 — MIT (of MIT/Apache-2.0) — via pdf_oxide (upstream) — [6]
+asn1-rs-impl 0.2.0 — MIT (of MIT/Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> x509-parser -> asn1-rs -> asn1-rs-impl
-atoi_simd 0.18.1 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [6]
+atoi_simd 0.18.1 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> office_oxide -> atoi_simd
-barcoders 2.0.0 — MIT (of MIT OR Apache-2.0) — direct dependency — [6]
+barcoders 2.0.0 — MIT (of MIT OR Apache-2.0) — direct dependency — [7]
   pdf_elixide_nif -> barcoders
-base16ct 1.0.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [6]
+base16ct 1.0.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> p256 -> elliptic-curve -> base16ct
-base64 0.23.1 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+base64 0.23.1 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> base64
-base64ct 1.8.3 — MIT (of Apache-2.0 OR MIT) — via cms, der, pdf_oxide (upstream), pkcs12, pkcs5 — [6]
+base64ct 1.8.3 — MIT (of Apache-2.0 OR MIT) — via cms, der, pdf_oxide (upstream), pkcs12, pkcs5 — [7]
   pdf_elixide_nif -> cms -> spki -> base64ct
-bitflags 2.11.1 — MIT (of MIT OR Apache-2.0) — via image, pdf_oxide (upstream) — [6]
+bitflags 2.11.1 — MIT (of MIT OR Apache-2.0) — via image, office_oxide (upstream), pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> bitflags
-block-buffer 0.12.0 — MIT (of MIT OR Apache-2.0) — via cbc, des, hmac, pdf_oxide (upstream), pkcs12, pkcs5, rc2, sha1, sha2 — [6]
+block-buffer 0.12.0 — MIT (of MIT OR Apache-2.0) — via cbc, des, hmac, pdf_oxide (upstream), pkcs12, pkcs5, rc2, sha1, sha2 — [7]
   pdf_elixide_nif -> cbc -> cipher -> block-buffer
-block-padding 0.4.2 — MIT (of MIT OR Apache-2.0) — via cbc, des, pdf_oxide (upstream), pkcs5, rc2 — [6]
+block-padding 0.4.2 — MIT (of MIT OR Apache-2.0) — via cbc, des, pdf_oxide (upstream), pkcs5, rc2 — [7]
   pdf_elixide_nif -> cbc -> cipher -> inout -> block-padding
-brotli 9.0.0 — BSD-3-Clause AND MIT — via pdf_oxide (upstream) — [3], [6]
+brotli 9.0.0 — BSD-3-Clause AND MIT — via pdf_oxide (upstream) — [4], [7]
   pdf_elixide_nif -> pdf_oxide -> brotli
-brotli-decompressor 6.0.0 — BSD-3-Clause (of BSD-3-Clause/MIT) — via pdf_oxide (upstream) — [3]
+brotli-decompressor 6.0.0 — BSD-3-Clause (of BSD-3-Clause/MIT) — via pdf_oxide (upstream) — [4]
   pdf_elixide_nif -> pdf_oxide -> brotli -> brotli-decompressor
-bumpalo 3.20.2 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [6]
+bumpalo 3.20.2 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> office_oxide -> zip -> zopfli -> bumpalo
-bytemuck 1.25.0 — MIT (of Zlib OR Apache-2.0 OR MIT) — via image, pdf_oxide (upstream) — [7]
+bytemuck 1.25.0 — MIT (of Zlib OR Apache-2.0 OR MIT) — via image, pdf_oxide (upstream) — [8]
   pdf_elixide_nif -> image -> bytemuck
-bytemuck_derive 1.10.2 — MIT (of Zlib OR Apache-2.0 OR MIT) — via image, pdf_oxide (upstream) — [7]
+bytemuck_derive 1.10.2 — MIT (of Zlib OR Apache-2.0 OR MIT) — via image, pdf_oxide (upstream) — [8]
   pdf_elixide_nif -> image -> bytemuck -> bytemuck_derive
-byteorder 1.5.0 — MIT (of Unlicense OR MIT) — via pdf_oxide (upstream) — [6]
+byteorder 1.5.0 — MIT (of Unlicense OR MIT) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> byteorder
-byteorder-lite 0.1.0 — MIT (of Unlicense OR MIT) — via image, pdf_oxide (upstream) — [6]
+byteorder-lite 0.1.0 — MIT (of Unlicense OR MIT) — via image, pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> image -> byteorder-lite
-bytes 1.12.1 — MIT — via pdf_oxide (upstream) — [6]
+bytes 1.12.1 — MIT — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> bytes
-cbc 0.2.0 — MIT (of MIT OR Apache-2.0) — direct dependency — [6]
+cbc 0.2.0 — MIT (of MIT OR Apache-2.0) — direct dependency — [7]
   pdf_elixide_nif -> cbc
-cfg-if 1.0.4 — MIT (of MIT OR Apache-2.0) — via cbc, des, hmac, image, office_oxide (upstream), pdf_oxide (upstream), pkcs12, pkcs5, rc2, rustler, sha1, sha2, stacker — [6]
+cfg-if 1.0.4 — MIT (of MIT OR Apache-2.0) — via cbc, des, hmac, image, office_oxide (upstream), pdf_oxide (upstream), pkcs12, pkcs5, rc2, rustler, sha1, sha2, stacker — [7]
   pdf_elixide_nif -> sha1 -> cfg-if
-chacha20 0.10.1 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+chacha20 0.10.1 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> p12-keystore -> rand -> chacha20
-chrono 0.4.44 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [8]
-  pdf_elixide_nif -> pdf_oxide -> chrono
-cipher 0.5.1 — MIT (of MIT OR Apache-2.0) — via cbc, des, pdf_oxide (upstream), pkcs5, rc2 — [6]
+cipher 0.5.1 — MIT (of MIT OR Apache-2.0) — via cbc, des, pdf_oxide (upstream), pkcs5, rc2 — [7]
   pdf_elixide_nif -> cbc -> cipher
-cmov 0.5.4 — MIT (of Apache-2.0 OR MIT) — via hmac, pdf_oxide (upstream), pkcs12, pkcs5, sha1, sha2 — [6]
+cmov 0.5.4 — MIT (of Apache-2.0 OR MIT) — via hmac, pdf_oxide (upstream), pkcs12, pkcs5, sha1, sha2 — [7]
   pdf_elixide_nif -> hmac -> digest -> ctutils -> cmov
-cms 0.3.0-pre.1 — MIT (of Apache-2.0 OR MIT) — direct dependency — [6]
+cms 0.3.0-rc.2 — MIT (of Apache-2.0 OR MIT) — direct dependency — [7]
   pdf_elixide_nif -> cms
-colorchoice 1.0.5 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
-  pdf_elixide_nif -> pdf_oxide -> env_logger -> anstream -> colorchoice
-const-oid 0.10.2 — MIT (of Apache-2.0 OR MIT) — via cms, der, hmac, pdf_oxide (upstream), pkcs12, pkcs5, sha1, sha2 — [6]
+const-oid 0.10.2 — MIT (of Apache-2.0 OR MIT) — via cms, der, hmac, pdf_oxide (upstream), pkcs12, pkcs5, sha1, sha2 — [7]
   pdf_elixide_nif -> cms -> const-oid
-core-foundation-sys 0.8.7 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
-  pdf_elixide_nif -> pdf_oxide -> chrono -> iana-time-zone -> core-foundation-sys
-cpubits 0.1.1 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream), pkcs5 — [6]
+constant_time_eq 0.6.2 — Apache-2.0 (of CC0-1.0 OR MIT-0 OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [1]
+  pdf_elixide_nif -> office_oxide -> zip -> constant_time_eq
+cpubits 0.1.1 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream), pkcs5 — [7]
   pdf_elixide_nif -> pdf_oxide -> aes -> cpubits
-cpufeatures 0.3.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream), pkcs5, sha1, sha2 — [6]
+cpufeatures 0.3.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream), pkcs5, sha1, sha2 — [7]
   pdf_elixide_nif -> sha1 -> cpufeatures
-crc32fast 1.5.0 — MIT (of MIT OR Apache-2.0) — via image, office_oxide (upstream), pdf_oxide (upstream) — [6]
+crc32fast 1.5.0 — MIT (of MIT OR Apache-2.0) — via image, office_oxide (upstream), pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> image -> png -> crc32fast
-crossbeam-deque 0.8.6 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+crossbeam-deque 0.8.6 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> jpeg-decoder -> rayon -> rayon-core -> crossbeam-deque
-crossbeam-epoch 0.9.18 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+crossbeam-epoch 0.9.18 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> jpeg-decoder -> rayon -> rayon-core -> crossbeam-deque -> crossbeam-epoch
-crossbeam-utils 0.8.21 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+crossbeam-utils 0.8.21 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> jpeg-decoder -> rayon -> rayon-core -> crossbeam-utils
-crypto-bigint 0.7.5 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [6]
+crypto-bigint 0.7.12 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> rsa -> crypto-bigint
-crypto-common 0.2.1 — MIT (of MIT OR Apache-2.0) — via cbc, des, hmac, pdf_oxide (upstream), pkcs12, pkcs5, rc2, sha1, sha2 — [6]
+crypto-common 0.2.1 — MIT (of MIT OR Apache-2.0) — via cbc, des, hmac, pdf_oxide (upstream), pkcs12, pkcs5, rc2, sha1, sha2 — [7]
   pdf_elixide_nif -> cbc -> cipher -> crypto-common
 crypto-primes 0.7.2 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [9]
   pdf_elixide_nif -> pdf_oxide -> rsa -> crypto-primes
-ctr 0.10.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream), pkcs5 — [6]
+ctr 0.10.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream), pkcs5 — [7]
   pdf_elixide_nif -> pkcs5 -> aes-gcm -> ctr
-ctutils 0.4.2 — MIT (of Apache-2.0 OR MIT) — via hmac, pdf_oxide (upstream), pkcs12, pkcs5, sha1, sha2 — [6]
+ctutils 0.4.9 — MIT (of Apache-2.0 OR MIT) — via hmac, pdf_oxide (upstream), pkcs12, pkcs5, sha1, sha2 — [7]
   pdf_elixide_nif -> hmac -> digest -> ctutils
-data-encoding 2.11.1 — MIT — via pdf_oxide (upstream) — [6]
+data-encoding 2.11.1 — MIT — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> x509-parser -> data-encoding
-debug_unsafe 0.1.4 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [6]
+debug_unsafe 0.1.4 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> office_oxide -> atoi_simd -> debug_unsafe
-der 0.8.1 — MIT (of Apache-2.0 OR MIT) — direct dependency — [6]
+der 0.8.3 — MIT (of Apache-2.0 OR MIT) — direct dependency — [7]
   pdf_elixide_nif -> der
-der-parser 10.0.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+der-parser 10.0.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> x509-parser -> der-parser
-der_derive 0.8.0 — MIT (of Apache-2.0 OR MIT) — via cms, der, pdf_oxide (upstream), pkcs12, pkcs5 — [6]
+der_derive 0.8.0 — MIT (of Apache-2.0 OR MIT) — via cms, der, pdf_oxide (upstream), pkcs12, pkcs5 — [7]
   pdf_elixide_nif -> der -> der_derive
-deranged 0.5.8 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+deranged 0.5.8 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> x509-parser -> time -> deranged
-des 0.9.0 — MIT (of MIT OR Apache-2.0) — direct dependency — [6]
+des 0.9.0 — MIT (of MIT OR Apache-2.0) — direct dependency — [7]
   pdf_elixide_nif -> des
-digest 0.11.3 — MIT (of MIT OR Apache-2.0) — via hmac, pdf_oxide (upstream), pkcs12, pkcs5, sha1, sha2 — [6]
+digest 0.11.3 — MIT (of MIT OR Apache-2.0) — via hmac, pdf_oxide (upstream), pkcs12, pkcs5, sha1, sha2 — [7]
   pdf_elixide_nif -> hmac -> digest
-displaydoc 0.2.7 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+displaydoc 0.2.7 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> x509-parser -> asn1-rs -> displaydoc
-document-features 0.2.12 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+document-features 0.2.12 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> fast_image_resize -> document-features
-ecdsa 0.17.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [6]
+ecdsa 0.17.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> p256 -> ecdsa
-either 1.15.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+either 1.15.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> jpeg-decoder -> rayon -> either
-elliptic-curve 0.14.1 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [6]
+elliptic-curve 0.14.1 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> p256 -> elliptic-curve
-encoding_rs 0.8.35 — MIT AND BSD-3-Clause (of (Apache-2.0 OR MIT) AND BSD-3-Clause) — via office_oxide (upstream), pdf_oxide (upstream) — [3], [6]
+encoding_rs 0.8.35 — MIT AND BSD-3-Clause (of (Apache-2.0 OR MIT) AND BSD-3-Clause) — via office_oxide (upstream), pdf_oxide (upstream) — [4], [7]
   pdf_elixide_nif -> office_oxide -> encoding_rs
-env_filter 1.0.1 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
-  pdf_elixide_nif -> pdf_oxide -> env_logger -> env_filter
-env_logger 0.11.10 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
-  pdf_elixide_nif -> pdf_oxide -> env_logger
-equivalent 1.0.2 — MIT (of Apache-2.0 OR MIT) — via office_oxide (upstream), pdf_oxide (upstream) — [6]
+equivalent 1.0.2 — MIT (of Apache-2.0 OR MIT) — via office_oxide (upstream), pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> office_oxide -> zip -> indexmap -> equivalent
-euclid 0.22.14 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+euclid 0.22.14 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> subsetter -> kurbo -> euclid
-fast-float2 0.2.3 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [6]
+fast-float2 0.2.3 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> office_oxide -> fast-float2
-fast_image_resize 6.1.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+fast_image_resize 6.1.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> fast_image_resize
-fastrand 2.4.1 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [6]
+fastrand 2.4.1 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> phf -> phf_macros -> phf_generator -> fastrand
 fax 0.2.7 — MIT — via image, pdf_oxide (upstream) — [9]
   pdf_elixide_nif -> image -> tiff -> fax
-fax 0.3.0 — MIT — via pdf_oxide (upstream) — [9]
-  pdf_elixide_nif -> pdf_oxide -> fax
-fdeflate 0.3.7 — MIT (of MIT OR Apache-2.0) — via image, pdf_oxide (upstream) — [6]
+fdeflate 0.3.7 — MIT (of MIT OR Apache-2.0) — via image, pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> image -> png -> fdeflate
-ff 0.14.0 — MIT (of MIT/Apache-2.0) — via pdf_oxide (upstream) — [6]
+ff 0.14.0 — MIT (of MIT/Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> p256 -> elliptic-curve -> ff
-flagset 0.4.7 — Apache-2.0 — via cms, der, pdf_oxide (upstream), pkcs12, pkcs5 — [1]
+flagset 0.4.7 — Apache-2.0 — via cms, der, pdf_oxide (upstream), pkcs12, pkcs5 — [2]
   pdf_elixide_nif -> der -> flagset
-flate2 1.1.9 — MIT (of MIT OR Apache-2.0) — via image, office_oxide (upstream), pdf_oxide (upstream) — [6]
-  pdf_elixide_nif -> pdf_oxide -> flate2
-font-types 0.10.1 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+flate2 1.1.9 — MIT (of MIT OR Apache-2.0) — via image, office_oxide (upstream), pdf_oxide (upstream) — [7]
+  pdf_elixide_nif -> office_oxide -> flate2
+foldhash 0.2.0 — Zlib — via pdf_oxide (upstream) — [14]
+  pdf_elixide_nif -> pdf_oxide -> harfrust -> read-fonts -> foldhash
+font-types 0.10.1 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> subsetter -> write-fonts -> font-types
-font-types 0.12.5 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+font-types 0.12.7 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> harfrust -> read-fonts -> font-types
-fontconfig-parser 0.5.8 — MIT — via pdf_oxide (upstream) — [6]
+fontconfig-parser 0.5.8 — MIT — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> fontdb -> fontconfig-parser
-fontdb 0.24.0 — MIT — via pdf_oxide (upstream) — [6]
+fontdb 0.24.0 — MIT — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> fontdb
-getrandom 0.4.2 — MIT (of MIT OR Apache-2.0) — via cbc, des, hmac, pdf_oxide (upstream), pkcs12, pkcs5, rc2, sha1, sha2 — [6]
+getrandom 0.4.2 — MIT (of MIT OR Apache-2.0) — via cbc, des, hmac, office_oxide (upstream), pdf_oxide (upstream), pkcs12, pkcs5, rc2, sha1, sha2 — [7]
   pdf_elixide_nif -> pdf_oxide -> getrandom
-ghash 0.6.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream), pkcs5 — [6]
+ghash 0.6.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream), pkcs5 — [7]
   pdf_elixide_nif -> pkcs5 -> aes-gcm -> ghash
-group 0.14.0 — MIT (of MIT/Apache-2.0) — via pdf_oxide (upstream) — [6]
+group 0.14.0 — MIT (of MIT/Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> p256 -> elliptic-curve -> group
-half 2.7.1 — MIT (of MIT OR Apache-2.0) — via image, pdf_oxide (upstream) — [6]
+half 2.7.1 — MIT (of MIT OR Apache-2.0) — via image, pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> image -> tiff -> half
-harfrust 0.13.3 — MIT — via pdf_oxide (upstream) — [6]
+harfrust 0.16.2 — MIT — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> harfrust
-hashbrown 0.17.1 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [6]
+hashbrown 0.17.1 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> office_oxide -> zip -> indexmap -> hashbrown
-hayro-ccitt 0.3.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [9]
+hayro-ccitt 0.6.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [9]
   pdf_elixide_nif -> pdf_oxide -> hayro-jbig2 -> hayro-ccitt
-hayro-jbig2 0.3.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [9]
+hayro-jbig2 0.5.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [9]
   pdf_elixide_nif -> pdf_oxide -> hayro-jbig2
-hayro-jpeg2000 0.4.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [9]
+hayro-jpeg2000 0.6.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [9]
   pdf_elixide_nif -> pdf_oxide -> hayro-jpeg2000
-heck 0.5.0 — MIT (of MIT OR Apache-2.0) — via rustler — [6]
+heck 0.5.0 — MIT (of MIT OR Apache-2.0) — via rustler — [7]
   pdf_elixide_nif -> rustler -> rustler_codegen -> heck
-hex 0.4.3 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+hex 0.4.3 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> p12-keystore -> hex
-hmac 0.13.0 — MIT (of MIT OR Apache-2.0) — direct dependency — [6]
+hmac 0.13.0 — MIT (of MIT OR Apache-2.0) — direct dependency — [7]
   pdf_elixide_nif -> hmac
-hybrid-array 0.4.14 — MIT (of MIT OR Apache-2.0) — via cbc, des, hmac, pdf_oxide (upstream), pkcs12, pkcs5, rc2, sha1, sha2 — [6]
+hybrid-array 0.4.14 — MIT (of MIT OR Apache-2.0) — via cbc, des, hmac, pdf_oxide (upstream), pkcs12, pkcs5, rc2, sha1, sha2 — [7]
   pdf_elixide_nif -> cbc -> cipher -> block-buffer -> hybrid-array
-iana-time-zone 0.1.65 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
-  pdf_elixide_nif -> pdf_oxide -> chrono -> iana-time-zone
-image 0.25.10 — MIT (of MIT OR Apache-2.0) — direct dependency — [6]
+image 0.25.10 — MIT (of MIT OR Apache-2.0) — direct dependency — [7]
   pdf_elixide_nif -> image
-indexmap 2.14.0 — MIT (of Apache-2.0 OR MIT) — via office_oxide (upstream), pdf_oxide (upstream) — [6]
+indexmap 2.14.0 — MIT (of Apache-2.0 OR MIT) — via office_oxide (upstream), pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> office_oxide -> zip -> indexmap
-inout 0.2.2 — MIT (of MIT OR Apache-2.0) — via cbc, des, pdf_oxide (upstream), pkcs5, rc2 — [6]
+inout 0.2.2 — MIT (of MIT OR Apache-2.0) — via cbc, des, pdf_oxide (upstream), pkcs5, rc2 — [7]
   pdf_elixide_nif -> cbc -> cipher -> inout
-inventory 0.3.24 — MIT (of MIT OR Apache-2.0) — via rustler — [6]
+inventory 0.3.24 — MIT (of MIT OR Apache-2.0) — via rustler — [7]
   pdf_elixide_nif -> rustler -> inventory
-is_terminal_polyfill 1.70.2 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
-  pdf_elixide_nif -> pdf_oxide -> env_logger -> anstream -> is_terminal_polyfill
-itoa 1.0.18 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [6]
+itoa 1.0.18 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> office_oxide -> serde_json -> itoa
-jiff 0.2.24 — MIT (of Unlicense OR MIT) — via pdf_oxide (upstream) — [6]
-  pdf_elixide_nif -> pdf_oxide -> env_logger -> jiff
-jpeg-decoder 0.3.2 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+jiff 1.1.1 — MIT (of Unlicense OR MIT) — via pdf_oxide (upstream) — [7]
+  pdf_elixide_nif -> pdf_oxide -> jiff
+jiff-core 1.1.1 — MIT (of Unlicense OR MIT) — via pdf_oxide (upstream) — [7]
+  pdf_elixide_nif -> pdf_oxide -> jiff -> jiff-core
+jiff-tzdb 1.0.0 — MIT (of Unlicense OR MIT) — via pdf_oxide (upstream) — [7]
+  pdf_elixide_nif -> pdf_oxide -> jiff -> jiff-tzdb-platform -> jiff-tzdb
+jiff-tzdb-platform 1.0.0 — MIT (of Unlicense OR MIT) — via pdf_oxide (upstream) — [7]
+  pdf_elixide_nif -> pdf_oxide -> jiff -> jiff-tzdb-platform
+jpeg-decoder 0.3.2 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> jpeg-decoder
-kurbo 0.12.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [6]
+kurbo 0.12.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> subsetter -> kurbo
-lazy_static 1.5.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+lazy_static 1.5.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> x509-parser -> lazy_static
-libc 0.2.186 — MIT (of MIT OR Apache-2.0) — via cbc, des, hmac, pdf_oxide (upstream), pkcs12, pkcs5, rc2, sha1, sha2, stacker — [6]
+libc 0.2.186 — MIT (of MIT OR Apache-2.0) — via cbc, des, hmac, office_oxide (upstream), pdf_oxide (upstream), pkcs12, pkcs5, rc2, sha1, sha2, stacker — [7]
   pdf_elixide_nif -> pdf_oxide -> libc
-libloading 0.9.0 — ISC — via rustler — [5]
+libloading 0.9.0 — ISC — via rustler — [6]
   pdf_elixide_nif -> rustler -> libloading
-litrs 1.0.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+litrs 1.0.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> fast_image_resize -> document-features -> litrs
-log 0.4.29 — MIT (of MIT OR Apache-2.0) — direct dependency — [6]
+log 0.4.29 — MIT (of MIT OR Apache-2.0) — direct dependency — [7]
   pdf_elixide_nif -> log
-md-5 0.11.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+md-5 0.11.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> md-5
-memchr 2.8.0 — MIT (of Unlicense OR MIT) — via office_oxide (upstream), pdf_oxide (upstream) — [6]
-  pdf_elixide_nif -> pdf_oxide -> memchr
-memmap2 0.9.11 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+memchr 2.8.0 — MIT (of Unlicense OR MIT) — via office_oxide (upstream), pdf_oxide (upstream) — [7]
+  pdf_elixide_nif -> office_oxide -> memchr
+memmap2 0.9.11 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> fontdb -> memmap2
-minimal-lexical 0.2.1 — MIT (of MIT/Apache-2.0) — via pdf_oxide (upstream) — [6]
+minimal-lexical 0.2.1 — MIT (of MIT/Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> x509-parser -> nom -> minimal-lexical
-miniz_oxide 0.8.9 — MIT (of MIT OR Zlib OR Apache-2.0) — via image, office_oxide (upstream), pdf_oxide (upstream) — [6]
+miniz_oxide 0.8.9 — MIT (of MIT OR Zlib OR Apache-2.0) — via image, office_oxide (upstream), pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> image -> png -> miniz_oxide
-moxcms 0.8.1 — Apache-2.0 (of BSD-3-Clause OR Apache-2.0) — via image, pdf_oxide (upstream) — [1]
+moxcms 0.8.1 — Apache-2.0 (of BSD-3-Clause OR Apache-2.0) — via image, pdf_oxide (upstream) — [2]
   pdf_elixide_nif -> image -> moxcms
-nom 7.1.3 — MIT — via pdf_oxide (upstream) — [6]
+nix 0.32.0 — MIT — via office_oxide (upstream), pdf_oxide (upstream) — [7]
+  pdf_elixide_nif -> office_oxide -> zip -> nix
+nom 7.1.3 — MIT — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> x509-parser -> nom
-nom 8.0.0 — MIT — via pdf_oxide (upstream) — [6]
+nom 8.0.0 — MIT — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> nom
-num-bigint 0.4.8 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+num-bigint 0.4.8 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> x509-parser -> der-parser -> num-bigint
-num-conv 0.2.2 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+num-conv 0.2.2 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> x509-parser -> time -> num-conv
-num-integer 0.1.47 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+num-integer 0.1.47 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> x509-parser -> der-parser -> num-bigint -> num-integer
-num-traits 0.2.19 — MIT (of MIT OR Apache-2.0) — via image, pdf_oxide (upstream) — [6]
+num-traits 0.2.19 — MIT (of MIT OR Apache-2.0) — via image, pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> image -> num-traits
-office_oxide 0.1.11 — MIT (of MIT OR Apache-2.0) — upstream, direct dependency — [6]
+office_oxide 0.1.17 — MIT (of MIT OR Apache-2.0) — upstream, direct dependency — [7]
   pdf_elixide_nif -> office_oxide
-oid-registry 0.8.1 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+oid-registry 0.8.1 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> x509-parser -> oid-registry
-once_cell 1.21.4 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
-  pdf_elixide_nif -> pdf_oxide -> harfrust -> once_cell
-once_cell_polyfill 1.70.2 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
-  pdf_elixide_nif -> pdf_oxide -> env_logger -> anstream -> anstyle-wincon -> once_cell_polyfill
-p12-keystore 0.3.1 — MIT (of MIT/Apache-2.0) — via pdf_oxide (upstream) — [6]
+once_cell 1.21.4 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
+  pdf_elixide_nif -> pdf_oxide -> harfrust -> read-fonts -> once_cell
+p12-keystore 0.4.3 — MIT (of MIT/Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> p12-keystore
-p256 0.14.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [6]
+p256 0.14.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> p256
-p384 0.14.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [6]
+p384 0.14.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> p384
-pbkdf2 0.13.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream), pkcs5 — [6]
+pbkdf2 0.13.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream), pkcs5 — [7]
   pdf_elixide_nif -> pkcs5 -> pbkdf2
-pdf_oxide 0.3.78 — MIT (of MIT OR Apache-2.0) — upstream, direct dependency — [6]
+pdf_oxide 0.3.82 — MIT (of MIT OR Apache-2.0) — upstream, direct dependency — [7]
   pdf_elixide_nif -> pdf_oxide
-pem-rfc7468 1.0.0 — MIT (of Apache-2.0 OR MIT) — via cms, der, pdf_oxide (upstream), pkcs12, pkcs5 — [6]
+pem-rfc7468 1.0.0 — MIT (of Apache-2.0 OR MIT) — via cms, der, pdf_oxide (upstream), pkcs12, pkcs5 — [7]
   pdf_elixide_nif -> der -> pem-rfc7468
-phf 0.14.0 — MIT — via pdf_oxide (upstream) — [6]
+phf 0.14.0 — MIT — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> phf
-phf_generator 0.14.0 — MIT — via pdf_oxide (upstream) — [6]
+phf_generator 0.14.0 — MIT — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> phf -> phf_macros -> phf_generator
-phf_macros 0.14.0 — MIT — via pdf_oxide (upstream) — [6]
+phf_macros 0.14.0 — MIT — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> phf -> phf_macros
-phf_shared 0.14.0 — MIT — via pdf_oxide (upstream) — [6]
+phf_shared 0.14.0 — MIT — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> phf -> phf_shared
-pkcs1 0.8.0-rc.4 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [6]
+pkcs1 0.8.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> pkcs1
-pkcs12 0.2.0-pre.0 — MIT (of Apache-2.0 OR MIT) — direct dependency — [6]
+pkcs12 0.2.0-rc.0 — MIT (of Apache-2.0 OR MIT) — direct dependency — [7]
   pdf_elixide_nif -> pkcs12
-pkcs5 0.8.1 — MIT (of Apache-2.0 OR MIT) — direct dependency — [6]
+pkcs5 0.8.1 — MIT (of Apache-2.0 OR MIT) — direct dependency — [7]
   pdf_elixide_nif -> pkcs5
-pkcs8 0.11.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [6]
+pkcs8 0.11.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> pkcs8
-png 0.18.1 — MIT (of MIT OR Apache-2.0) — via image, pdf_oxide (upstream) — [6]
+png 0.18.1 — MIT (of MIT OR Apache-2.0) — via image, pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> image -> png
-polyval 0.7.3 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream), pkcs5 — [6]
+polyval 0.7.3 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream), pkcs5 — [7]
   pdf_elixide_nif -> pkcs5 -> aes-gcm -> ghash -> polyval
-powerfmt 0.2.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+powerfmt 0.2.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> x509-parser -> time -> powerfmt
-primefield 0.14.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [6]
+primefield 0.14.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> p256 -> primefield
-primeorder 0.14.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [6]
+primeorder 0.14.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> p256 -> primeorder
-proc-macro2 1.0.106 — MIT (of MIT OR Apache-2.0) — via cms, der, image, office_oxide (upstream), pdf_oxide (upstream), pkcs12, pkcs5, rustler — [6]
+proc-macro2 1.0.106 — MIT (of MIT OR Apache-2.0) — via cbc, cms, der, des, hmac, image, office_oxide (upstream), pdf_oxide (upstream), pkcs12, pkcs5, rc2, rustler, sha1, sha2 — [7]
   pdf_elixide_nif -> der -> der_derive -> proc-macro2
-psm 0.1.24 — MIT (of MIT OR Apache-2.0) — via stacker — [6]
+psm 0.1.24 — MIT (of MIT OR Apache-2.0) — via stacker — [7]
   pdf_elixide_nif -> stacker -> psm
-pxfm 0.1.29 — Apache-2.0 (of BSD-3-Clause OR Apache-2.0) — via image, pdf_oxide (upstream) — [1]
+pxfm 0.1.29 — Apache-2.0 (of BSD-3-Clause OR Apache-2.0) — via image, pdf_oxide (upstream) — [2]
   pdf_elixide_nif -> image -> moxcms -> pxfm
-qcms 0.3.0 — MIT — via pdf_oxide (upstream) — [6]
+qcms 0.3.0 — MIT — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> qcms
-qrcode 0.14.1 — MIT (of MIT OR Apache-2.0) — direct dependency — [6]
+qrcode 0.15.0 — MIT (of MIT OR Apache-2.0) — direct dependency — [7]
   pdf_elixide_nif -> qrcode
-quick-error 2.0.1 — MIT (of MIT/Apache-2.0) — via image, pdf_oxide (upstream) — [6]
+quick-error 2.0.1 — MIT (of MIT/Apache-2.0) — via image, pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> image -> tiff -> quick-error
-quick-xml 0.41.0 — MIT — via office_oxide (upstream), pdf_oxide (upstream) — [6]
+quick-xml 0.42.0 — MIT — via office_oxide (upstream), pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> office_oxide -> quick-xml
-quick-xml 0.42.0 — MIT — via pdf_oxide (upstream) — [6]
-  pdf_elixide_nif -> pdf_oxide -> quick-xml
-quote 1.0.45 — MIT (of MIT OR Apache-2.0) — via cms, der, image, office_oxide (upstream), pdf_oxide (upstream), pkcs12, pkcs5, rustler — [6]
+quote 1.0.45 — MIT (of MIT OR Apache-2.0) — via cbc, cms, der, des, hmac, image, office_oxide (upstream), pdf_oxide (upstream), pkcs12, pkcs5, rc2, rustler, sha1, sha2 — [7]
   pdf_elixide_nif -> der -> der_derive -> quote
-rand 0.10.2 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+rand 0.10.2 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> p12-keystore -> rand
-rand_core 0.10.1 — MIT (of MIT OR Apache-2.0) — via cbc, des, hmac, pdf_oxide (upstream), pkcs12, pkcs5, rc2, sha1, sha2 — [6]
+rand_core 0.10.1 — MIT (of MIT OR Apache-2.0) — via cbc, des, hmac, office_oxide (upstream), pdf_oxide (upstream), pkcs12, pkcs5, rc2, sha1, sha2 — [7]
   pdf_elixide_nif -> pdf_oxide -> getrandom -> rand_core
-rayon 1.12.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+rayon 1.12.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> jpeg-decoder -> rayon
-rayon-core 1.13.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+rayon-core 1.13.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> jpeg-decoder -> rayon -> rayon-core
-rc2 0.9.0 — MIT (of MIT OR Apache-2.0) — direct dependency — [6]
+rc2 0.9.0 — MIT (of MIT OR Apache-2.0) — direct dependency — [7]
   pdf_elixide_nif -> rc2
-read-fonts 0.35.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+read-fonts 0.35.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> subsetter -> skrifa -> read-fonts
-read-fonts 0.43.3 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+read-fonts 0.47.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> harfrust -> read-fonts
-regex 1.13.1 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+regex 1.13.1 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> regex
-regex-automata 0.4.18 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+regex-automata 0.4.18 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> regex -> regex-automata
-regex-syntax 0.8.11 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+regex-syntax 0.8.11 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> regex -> regex-syntax
-rfc6979 0.6.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [6]
+rfc6979 0.6.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> p256 -> ecdsa -> rfc6979
-roxmltree 0.20.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+roxmltree 0.20.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> fontdb -> fontconfig-parser -> roxmltree
-rsa 0.10.0-rc.18 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+rsa 0.10.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> rsa
-rustc-hash 2.1.2 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [6]
+rustc-hash 2.1.2 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> subsetter -> rustc-hash
-rusticata-macros 4.1.0 — MIT (of MIT/Apache-2.0) — via pdf_oxide (upstream) — [6]
+rusticata-macros 4.1.0 — MIT (of MIT/Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> x509-parser -> rusticata-macros
-rustler 0.37.4 — MIT (of MIT/Apache-2.0) — direct dependency — [6]
+rustler 0.37.4 — MIT (of MIT/Apache-2.0) — direct dependency — [7]
   pdf_elixide_nif -> rustler
-rustler_codegen 0.37.4 — MIT (of MIT/Apache-2.0) — via rustler — [6]
+rustler_codegen 0.37.4 — MIT (of MIT/Apache-2.0) — via rustler — [7]
   pdf_elixide_nif -> rustler -> rustler_codegen
-rustversion 1.0.22 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [6]
+rustversion 1.0.22 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> office_oxide -> atoi_simd -> rustversion
-salsa20 0.11.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream), pkcs5 — [6]
+salsa20 0.11.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream), pkcs5 — [7]
   pdf_elixide_nif -> pkcs5 -> scrypt -> salsa20
-scrypt 0.12.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream), pkcs5 — [6]
+scrypt 0.12.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream), pkcs5 — [7]
   pdf_elixide_nif -> pkcs5 -> scrypt
-sec1 0.8.1 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [6]
+sec1 0.8.1 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> p256 -> elliptic-curve -> sec1
-serde 1.0.228 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [6]
+serde 1.0.228 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> office_oxide -> serde
-serde_core 1.0.228 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [6]
+serde_core 1.0.228 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> office_oxide -> serde -> serde_core
-serde_derive 1.0.228 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [6]
+serde_derive 1.0.228 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> office_oxide -> serde -> serde_derive
-serde_json 1.0.149 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [6]
+serde_json 1.0.149 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> office_oxide -> serde_json
-serdect 0.4.3 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [6]
+serdect 0.4.3 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> p256 -> primeorder -> serdect
-sha1 0.11.0 — MIT (of MIT OR Apache-2.0) — direct dependency — [6]
+sha1 0.11.0 — MIT (of MIT OR Apache-2.0) — direct dependency — [7]
   pdf_elixide_nif -> sha1
-sha2 0.11.0 — MIT (of MIT OR Apache-2.0) — direct dependency — [6]
+sha2 0.11.0 — MIT (of MIT OR Apache-2.0) — direct dependency — [7]
   pdf_elixide_nif -> sha2
-signature 3.0.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [6]
+signature 3.0.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> signature
-simd-adler32 0.3.9 — MIT — via image, office_oxide (upstream), pdf_oxide (upstream) — [6]
+simd-adler32 0.3.9 — MIT — via image, office_oxide (upstream), pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> image -> png -> fdeflate -> simd-adler32
 siphasher 1.0.3 — MIT (of MIT/Apache-2.0) — via pdf_oxide (upstream) — [10]
   pdf_elixide_nif -> pdf_oxide -> phf -> phf_shared -> siphasher
-skrifa 0.37.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+skrifa 0.37.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> subsetter -> skrifa
-slotmap 1.1.1 — Zlib — via pdf_oxide (upstream) — [13]
+slotmap 1.1.1 — Zlib — via pdf_oxide (upstream) — [14]
   pdf_elixide_nif -> pdf_oxide -> fontdb -> slotmap
-smallvec 1.16.1 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+smallvec 1.16.1 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> smallvec
-spki 0.8.0 — MIT (of Apache-2.0 OR MIT) — via cms, pdf_oxide (upstream), pkcs12, pkcs5 — [6]
+spki 0.8.1 — MIT (of Apache-2.0 OR MIT) — via cms, pdf_oxide (upstream), pkcs12, pkcs5 — [7]
   pdf_elixide_nif -> cms -> spki
-stacker 0.1.25 — MIT (of MIT OR Apache-2.0) — direct dependency — [6]
+stable_deref_trait 1.2.1 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
+  pdf_elixide_nif -> pdf_oxide -> harfrust -> yoke -> stable_deref_trait
+stacker 0.1.25 — MIT (of MIT OR Apache-2.0) — direct dependency — [7]
   pdf_elixide_nif -> stacker
-strict-num 0.1.1 — MIT — via pdf_oxide (upstream) — [6]
+strict-num 0.1.1 — MIT — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> tiny-skia -> tiny-skia-path -> strict-num
-stringprep 0.1.5 — MIT (of MIT/Apache-2.0) — via pdf_oxide (upstream) — [6]
-  pdf_elixide_nif -> pdf_oxide -> stringprep
-subsetter 0.2.3 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+subsetter 0.2.3 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> subsetter
-subtle 2.6.1 — BSD-3-Clause — via cbc, des, hmac, pdf_oxide (upstream), pkcs12, pkcs5, rc2, sha1, sha2 — [3]
+subtle 2.6.1 — BSD-3-Clause — via cbc, des, hmac, pdf_oxide (upstream), pkcs12, pkcs5, rc2, sha1, sha2 — [4]
   pdf_elixide_nif -> pkcs5 -> aes-gcm -> subtle
-syn 2.0.117 — MIT (of MIT OR Apache-2.0) — via cms, der, image, office_oxide (upstream), pdf_oxide (upstream), pkcs12, pkcs5, rustler — [6]
+syn 2.0.117 — MIT (of MIT OR Apache-2.0) — via cbc, cms, der, des, hmac, image, office_oxide (upstream), pdf_oxide (upstream), pkcs12, pkcs5, rc2, rustler, sha1, sha2 — [7]
   pdf_elixide_nif -> der -> der_derive -> syn
-syn 3.0.3 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
-  pdf_elixide_nif -> pdf_oxide -> x509-parser -> asn1-rs -> displaydoc -> syn
-synstructure 0.13.2 — MIT — via pdf_oxide (upstream) — [6]
+syn 3.0.3 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
+  pdf_elixide_nif -> pdf_oxide -> harfrust -> yoke -> yoke-derive -> syn
+synstructure 0.13.2 — MIT — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> x509-parser -> asn1-rs -> asn1-rs-derive -> synstructure
-taffy 0.14.0 — MIT — via pdf_oxide (upstream) — [6]
+synstructure 0.14.0 — MIT — via pdf_oxide (upstream) — [7]
+  pdf_elixide_nif -> pdf_oxide -> harfrust -> yoke -> yoke-derive -> synstructure
+taffy 0.17.0 — MIT — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> taffy
-thiserror 2.0.18 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [6]
+thiserror 2.0.18 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> office_oxide -> thiserror
-thiserror-impl 2.0.18 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [6]
+thiserror-impl 2.0.18 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> office_oxide -> thiserror -> thiserror-impl
-tiff 0.11.3 — MIT — via image, pdf_oxide (upstream) — [6]
+tiff 0.11.3 — MIT — via image, pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> image -> tiff
-time 0.3.55 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+time 0.3.55 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> x509-parser -> time
-time-core 0.1.9 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+time-core 0.1.9 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> x509-parser -> time -> time-core
-time-macros 0.2.32 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+time-macros 0.2.32 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> x509-parser -> time -> time-macros
-tiny-skia 0.12.0 — BSD-3-Clause — via pdf_oxide (upstream) — [4]
+tiny-skia 0.12.0 — BSD-3-Clause — via pdf_oxide (upstream) — [5]
   pdf_elixide_nif -> pdf_oxide -> tiny-skia
-tiny-skia-path 0.12.0 — BSD-3-Clause — via pdf_oxide (upstream) — [4]
+tiny-skia-path 0.12.0 — BSD-3-Clause — via pdf_oxide (upstream) — [5]
   pdf_elixide_nif -> pdf_oxide -> tiny-skia -> tiny-skia-path
-tinyvec 1.11.0 — MIT (of Zlib OR Apache-2.0 OR MIT) — via pdf_oxide (upstream), unicode-normalization — [6]
+tinyvec 1.11.0 — MIT (of Zlib OR Apache-2.0 OR MIT) — via pdf_oxide (upstream), unicode-normalization — [7]
   pdf_elixide_nif -> unicode-normalization -> tinyvec
-tinyvec_macros 0.1.1 — MIT (of MIT OR Apache-2.0 OR Zlib) — via pdf_oxide (upstream), unicode-normalization — [6]
+tinyvec_macros 0.1.1 — MIT (of MIT OR Apache-2.0 OR Zlib) — via pdf_oxide (upstream), unicode-normalization — [7]
   pdf_elixide_nif -> unicode-normalization -> tinyvec -> tinyvec_macros
-ttf-parser 0.25.1 — MIT (of MIT OR Apache-2.0) — direct dependency — [6]
+ttf-parser 0.25.1 — MIT (of MIT OR Apache-2.0) — direct dependency — [7]
   pdf_elixide_nif -> ttf-parser
-typed-path 0.12.3 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [6]
+typed-path 0.13.0 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> office_oxide -> zip -> typed-path
-typenum 1.20.0 — MIT (of MIT OR Apache-2.0) — via cbc, des, hmac, pdf_oxide (upstream), pkcs12, pkcs5, rc2, sha1, sha2 — [6]
+typenum 1.20.0 — MIT (of MIT OR Apache-2.0) — via cbc, des, hmac, pdf_oxide (upstream), pkcs12, pkcs5, rc2, sha1, sha2 — [7]
   pdf_elixide_nif -> cbc -> cipher -> block-buffer -> hybrid-array -> typenum
-unicode-bidi 0.3.18 — MIT (of MIT OR Apache-2.0) — direct dependency — [6]
+unicode-bidi 0.3.18 — MIT (of MIT OR Apache-2.0) — direct dependency — [7]
   pdf_elixide_nif -> unicode-bidi
-unicode-ident 1.0.24 — MIT AND Unicode-3.0 (of (MIT OR Apache-2.0) AND Unicode-3.0) — via cms, der, image, office_oxide (upstream), pdf_oxide (upstream), pkcs12, pkcs5, rustler — [6], [12]
+unicode-ident 1.0.24 — MIT AND Unicode-3.0 (of (MIT OR Apache-2.0) AND Unicode-3.0) — via cbc, cms, der, des, hmac, image, office_oxide (upstream), pdf_oxide (upstream), pkcs12, pkcs5, rc2, rustler, sha1, sha2 — [7], [12]
   pdf_elixide_nif -> der -> der_derive -> proc-macro2 -> unicode-ident
-unicode-linebreak 0.1.5 — Apache-2.0 — via pdf_oxide (upstream) — [1]
+unicode-linebreak 0.1.5 — Apache-2.0 — via pdf_oxide (upstream) — [2]
   pdf_elixide_nif -> pdf_oxide -> unicode-linebreak
-unicode-normalization 0.1.25 — MIT (of MIT OR Apache-2.0) — direct dependency — [6]
+unicode-normalization 0.1.25 — MIT (of MIT OR Apache-2.0) — direct dependency — [7]
   pdf_elixide_nif -> unicode-normalization
-unicode-properties 0.1.4 — MIT (of MIT/Apache-2.0) — direct dependency — [6]
+unicode-properties 0.1.4 — MIT (of MIT/Apache-2.0) — direct dependency — [7]
   pdf_elixide_nif -> unicode-properties
-unicode-segmentation 1.13.3 — MIT (of MIT OR Apache-2.0) — direct dependency — [6]
+unicode-script 0.5.9 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
+  pdf_elixide_nif -> pdf_oxide -> unicode-script
+unicode-segmentation 1.13.3 — MIT (of MIT OR Apache-2.0) — direct dependency — [7]
   pdf_elixide_nif -> unicode-segmentation
-universal-hash 0.6.1 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream), pkcs5 — [6]
+universal-hash 0.6.1 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream), pkcs5 — [7]
   pdf_elixide_nif -> pkcs5 -> aes-gcm -> ghash -> polyval -> universal-hash
-utf8parse 0.2.2 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [6]
-  pdf_elixide_nif -> pdf_oxide -> env_logger -> anstream -> utf8parse
-uuid 1.26.1 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [6]
+uuid 1.26.1 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> uuid
-weezl 0.1.12 — MIT (of MIT OR Apache-2.0) — via image, pdf_oxide (upstream) — [6]
+weezl 0.1.12 — MIT (of MIT OR Apache-2.0) — via image, pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> image -> tiff -> weezl
-weezl 0.2.1 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
-  pdf_elixide_nif -> pdf_oxide -> weezl
-windows-core 0.62.2 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [11]
-  pdf_elixide_nif -> pdf_oxide -> chrono -> iana-time-zone -> windows-core
-windows-implement 0.60.2 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [11]
-  pdf_elixide_nif -> pdf_oxide -> chrono -> iana-time-zone -> windows-core -> windows-implement
-windows-interface 0.59.3 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [11]
-  pdf_elixide_nif -> pdf_oxide -> chrono -> iana-time-zone -> windows-core -> windows-interface
-windows-link 0.2.1 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream), rustler, stacker — [11]
-  pdf_elixide_nif -> pdf_oxide -> chrono -> windows-link
-windows-result 0.4.1 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [11]
-  pdf_elixide_nif -> pdf_oxide -> chrono -> iana-time-zone -> windows-core -> windows-result
-windows-strings 0.5.1 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [11]
-  pdf_elixide_nif -> pdf_oxide -> chrono -> iana-time-zone -> windows-core -> windows-strings
-windows-sys 0.61.2 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream), stacker — [11]
+windows-link 0.2.1 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream), rustler, stacker — [11]
+  pdf_elixide_nif -> pdf_oxide -> jiff -> windows-link
+windows-sys 0.61.2 — MIT (of MIT OR Apache-2.0) — via office_oxide (upstream), pdf_oxide (upstream), stacker — [11]
   pdf_elixide_nif -> stacker -> windows-sys
-wnaf 0.14.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [6]
+wnaf 0.14.0 — MIT (of Apache-2.0 OR MIT) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> p256 -> primeorder -> wnaf
-write-fonts 0.43.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+write-fonts 0.43.0 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> subsetter -> write-fonts
-x509-cert 0.3.0 — MIT (of Apache-2.0 OR MIT) — via cms, pdf_oxide (upstream), pkcs12 — [6]
+x509-cert 0.3.0 — MIT (of Apache-2.0 OR MIT) — via cms, pdf_oxide (upstream), pkcs12 — [7]
   pdf_elixide_nif -> cms -> x509-cert
-x509-parser 0.18.1 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [6]
+x509-parser 0.18.1 — MIT (of MIT OR Apache-2.0) — via pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> pdf_oxide -> x509-parser
-zerocopy 0.8.48 — MIT (of BSD-2-Clause OR Apache-2.0 OR MIT) — via image, pdf_oxide (upstream) — [6]
+yoke 0.8.4 — Unicode-3.0 — via pdf_oxide (upstream) — [13]
+  pdf_elixide_nif -> pdf_oxide -> harfrust -> yoke
+yoke-derive 0.8.4 — Unicode-3.0 — via pdf_oxide (upstream) — [13]
+  pdf_elixide_nif -> pdf_oxide -> harfrust -> yoke -> yoke-derive
+zerocopy 0.8.48 — MIT (of BSD-2-Clause OR Apache-2.0 OR MIT) — via image, pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> image -> tiff -> half -> zerocopy
-zerocopy-derive 0.8.48 — MIT (of BSD-2-Clause OR Apache-2.0 OR MIT) — via image, pdf_oxide (upstream) — [6]
+zerocopy-derive 0.8.48 — MIT (of BSD-2-Clause OR Apache-2.0 OR MIT) — via image, pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> image -> tiff -> half -> zerocopy -> zerocopy-derive
-zeroize 1.9.0 — MIT (of Apache-2.0 OR MIT) — via cbc, cms, der, des, hmac, pdf_oxide (upstream), pkcs12, pkcs5, rc2, sha1, sha2 — [6]
+zerofrom 0.1.8 — Unicode-3.0 — via pdf_oxide (upstream) — [13]
+  pdf_elixide_nif -> pdf_oxide -> harfrust -> yoke -> zerofrom
+zerofrom-derive 0.1.8 — Unicode-3.0 — via pdf_oxide (upstream) — [13]
+  pdf_elixide_nif -> pdf_oxide -> harfrust -> yoke -> zerofrom -> zerofrom-derive
+zeroize 1.9.0 — MIT (of Apache-2.0 OR MIT) — via cbc, cms, der, des, hmac, office_oxide (upstream), pdf_oxide (upstream), pkcs12, pkcs5, rc2, sha1, sha2 — [7]
   pdf_elixide_nif -> der -> zeroize
-zip 8.6.0 — MIT — via office_oxide (upstream), pdf_oxide (upstream) — [6]
+zeroize_derive 1.5.0 — MIT (of Apache-2.0 OR MIT) — via cbc, cms, der, des, hmac, office_oxide (upstream), pdf_oxide (upstream), pkcs12, pkcs5, rc2, sha1, sha2 — [7]
+  pdf_elixide_nif -> der -> zeroize -> zeroize_derive
+zip 9.10.1 — MIT — via office_oxide (upstream), pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> office_oxide -> zip
-zlib-rs 0.6.3 — Zlib — via image, office_oxide (upstream), pdf_oxide (upstream) — [13]
-  pdf_elixide_nif -> pdf_oxide -> flate2 -> zlib-rs
-zmij 1.0.21 — MIT — via office_oxide (upstream), pdf_oxide (upstream) — [6]
+zlib-rs 0.6.3 — Zlib — via image, office_oxide (upstream), pdf_oxide (upstream) — [14]
+  pdf_elixide_nif -> office_oxide -> flate2 -> zlib-rs
+zmij 1.0.21 — MIT — via office_oxide (upstream), pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> office_oxide -> serde_json -> zmij
-zopfli 0.8.3 — Apache-2.0 — via office_oxide (upstream), pdf_oxide (upstream) — [1]
+zopfli 0.8.3 — Apache-2.0 — via office_oxide (upstream), pdf_oxide (upstream) — [2]
   pdf_elixide_nif -> office_oxide -> zip -> zopfli
-zune-core 0.5.1 — MIT (of MIT OR Apache-2.0 OR Zlib) — via image, pdf_oxide (upstream) — [6]
+zune-core 0.5.1 — MIT (of MIT OR Apache-2.0 OR Zlib) — via image, pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> image -> zune-core
-zune-jpeg 0.5.15 — MIT (of MIT OR Apache-2.0 OR Zlib) — via image, pdf_oxide (upstream) — [6]
+zune-jpeg 0.5.15 — MIT (of MIT OR Apache-2.0 OR Zlib) — via image, pdf_oxide (upstream) — [7]
   pdf_elixide_nif -> image -> zune-jpeg
 
 
@@ -604,6 +586,188 @@ Licence texts
 ==============================================================================
 
 [1] Apache-2.0, used by these crates under their copyright notices:
+
+  constant_time_eq 0.6.2
+
+Apache License
+                        Version 2.0, January 2004
+                     http://www.apache.org/licenses/
+
+TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+1. Definitions.
+
+   "License" shall mean the terms and conditions for use, reproduction,
+   and distribution as defined by Sections 1 through 9 of this document.
+
+   "Licensor" shall mean the copyright owner or entity authorized by
+   the copyright owner that is granting the License.
+
+   "Legal Entity" shall mean the union of the acting entity and all
+   other entities that control, are controlled by, or are under common
+   control with that entity. For the purposes of this definition,
+   "control" means (i) the power, direct or indirect, to cause the
+   direction or management of such entity, whether by contract or
+   otherwise, or (ii) ownership of fifty percent (50%) or more of the
+   outstanding shares, or (iii) beneficial ownership of such entity.
+
+   "You" (or "Your") shall mean an individual or Legal Entity
+   exercising permissions granted by this License.
+
+   "Source" form shall mean the preferred form for making modifications,
+   including but not limited to software source code, documentation
+   source, and configuration files.
+
+   "Object" form shall mean any form resulting from mechanical
+   transformation or translation of a Source form, including but
+   not limited to compiled object code, generated documentation,
+   and conversions to other media types.
+
+   "Work" shall mean the work of authorship, whether in Source or
+   Object form, made available under the License, as indicated by a
+   copyright notice that is included in or attached to the work
+   (an example is provided in the Appendix below).
+
+   "Derivative Works" shall mean any work, whether in Source or Object
+   form, that is based on (or derived from) the Work and for which the
+   editorial revisions, annotations, elaborations, or other modifications
+   represent, as a whole, an original work of authorship. For the purposes
+   of this License, Derivative Works shall not include works that remain
+   separable from, or merely link (or bind by name) to the interfaces of,
+   the Work and Derivative Works thereof.
+
+   "Contribution" shall mean any work of authorship, including
+   the original version of the Work and any modifications or additions
+   to that Work or Derivative Works thereof, that is intentionally
+   submitted to Licensor for inclusion in the Work by the copyright owner
+   or by an individual or Legal Entity authorized to submit on behalf of
+   the copyright owner. For the purposes of this definition, "submitted"
+   means any form of electronic, verbal, or written communication sent
+   to the Licensor or its representatives, including but not limited to
+   communication on electronic mailing lists, source code control systems,
+   and issue tracking systems that are managed by, or on behalf of, the
+   Licensor for the purpose of discussing and improving the Work, but
+   excluding communication that is conspicuously marked or otherwise
+   designated in writing by the copyright owner as "Not a Contribution."
+
+   "Contributor" shall mean Licensor and any individual or Legal Entity
+   on behalf of whom a Contribution has been received by Licensor and
+   subsequently incorporated within the Work.
+
+2. Grant of Copyright License. Subject to the terms and conditions of
+   this License, each Contributor hereby grants to You a perpetual,
+   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+   copyright license to reproduce, prepare Derivative Works of,
+   publicly display, publicly perform, sublicense, and distribute the
+   Work and such Derivative Works in Source or Object form.
+
+3. Grant of Patent License. Subject to the terms and conditions of
+   this License, each Contributor hereby grants to You a perpetual,
+   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+   (except as stated in this section) patent license to make, have made,
+   use, offer to sell, sell, import, and otherwise transfer the Work,
+   where such license applies only to those patent claims licensable
+   by such Contributor that are necessarily infringed by their
+   Contribution(s) alone or by combination of their Contribution(s)
+   with the Work to which such Contribution(s) was submitted. If You
+   institute patent litigation against any entity (including a
+   cross-claim or counterclaim in a lawsuit) alleging that the Work
+   or a Contribution incorporated within the Work constitutes direct
+   or contributory patent infringement, then any patent licenses
+   granted to You under this License for that Work shall terminate
+   as of the date such litigation is filed.
+
+4. Redistribution. You may reproduce and distribute copies of the
+   Work or Derivative Works thereof in any medium, with or without
+   modifications, and in Source or Object form, provided that You
+   meet the following conditions:
+
+   (a) You must give any other recipients of the Work or
+       Derivative Works a copy of this License; and
+
+   (b) You must cause any modified files to carry prominent notices
+       stating that You changed the files; and
+
+   (c) You must retain, in the Source form of any Derivative Works
+       that You distribute, all copyright, patent, trademark, and
+       attribution notices from the Source form of the Work,
+       excluding those notices that do not pertain to any part of
+       the Derivative Works; and
+
+   (d) If the Work includes a "NOTICE" text file as part of its
+       distribution, then any Derivative Works that You distribute must
+       include a readable copy of the attribution notices contained
+       within such NOTICE file, excluding those notices that do not
+       pertain to any part of the Derivative Works, in at least one
+       of the following places: within a NOTICE text file distributed
+       as part of the Derivative Works; within the Source form or
+       documentation, if provided along with the Derivative Works; or,
+       within a display generated by the Derivative Works, if and
+       wherever such third-party notices normally appear. The contents
+       of the NOTICE file are for informational purposes only and
+       do not modify the License. You may add Your own attribution
+       notices within Derivative Works that You distribute, alongside
+       or as an addendum to the NOTICE text from the Work, provided
+       that such additional attribution notices cannot be construed
+       as modifying the License.
+
+   You may add Your own copyright statement to Your modifications and
+   may provide additional or different license terms and conditions
+   for use, reproduction, or distribution of Your modifications, or
+   for any such Derivative Works as a whole, provided Your use,
+   reproduction, and distribution of the Work otherwise complies with
+   the conditions stated in this License.
+
+5. Submission of Contributions. Unless You explicitly state otherwise,
+   any Contribution intentionally submitted for inclusion in the Work
+   by You to the Licensor shall be under the terms and conditions of
+   this License, without any additional terms or conditions.
+   Notwithstanding the above, nothing herein shall supersede or modify
+   the terms of any separate license agreement you may have executed
+   with Licensor regarding such Contributions.
+
+6. Trademarks. This License does not grant permission to use the trade
+   names, trademarks, service marks, or product names of the Licensor,
+   except as required for reasonable and customary use in describing the
+   origin of the Work and reproducing the content of the NOTICE file.
+
+7. Disclaimer of Warranty. Unless required by applicable law or
+   agreed to in writing, Licensor provides the Work (and each
+   Contributor provides its Contributions) on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+   implied, including, without limitation, any warranties or conditions
+   of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+   PARTICULAR PURPOSE. You are solely responsible for determining the
+   appropriateness of using or redistributing the Work and assume any
+   risks associated with Your exercise of permissions under this License.
+
+8. Limitation of Liability. In no event and under no legal theory,
+   whether in tort (including negligence), contract, or otherwise,
+   unless required by applicable law (such as deliberate and grossly
+   negligent acts) or agreed to in writing, shall any Contributor be
+   liable to You for damages, including any direct, indirect, special,
+   incidental, or consequential damages of any character arising as a
+   result of this License or out of the use or inability to use the
+   Work (including but not limited to damages for loss of goodwill,
+   work stoppage, computer failure or malfunction, or any and all
+   other commercial damages or losses), even if such Contributor
+   has been advised of the possibility of such damages.
+
+9. Accepting Warranty or Additional Liability. While redistributing
+   the Work or Derivative Works thereof, You may choose to offer,
+   and charge a fee for, acceptance of support, warranty, indemnity,
+   or other liability obligations and/or rights consistent with this
+   License. However, in accepting such obligations, You may act only
+   on Your own behalf and on Your sole responsibility, not on behalf
+   of any other Contributor, and only if You agree to indemnify,
+   defend, and hold each Contributor harmless for any liability
+   incurred by, or claims asserted against, such Contributor by reason
+   of your accepting any such warranty or additional liability.
+
+END OF TERMS AND CONDITIONS
+------------------------------------------------------------------------------
+
+[2] Apache-2.0, used by these crates under their copyright notices:
 
   flagset 0.4.7: Copyright [yyyy] [name of copyright owner]
   moxcms 0.8.1: Copyright 2024 Radzivon Bartoshyk
@@ -813,7 +977,7 @@ Apache License
    limitations under the License.
 ------------------------------------------------------------------------------
 
-[2] BSD-2-Clause, used by these crates under their copyright notices:
+[3] BSD-2-Clause, used by these crates under their copyright notices:
 
   arrayref 0.3.9: Copyright (c) 2015 David Roundy <roundyd@physics.oregonstate.edu> / All rights reserved.
 
@@ -842,7 +1006,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ------------------------------------------------------------------------------
 
-[3] BSD-3-Clause, used by these crates under their copyright notices:
+[4] BSD-3-Clause, used by these crates under their copyright notices:
 
   alloc-no-stdlib 3.0.0: Copyright (c) 2016 Dropbox, Inc. / All rights reserved.
   alloc-stdlib 0.3.0: Copyright (c) Daniel Reiter Horn <danielrh@dropbox.com>
@@ -862,7 +1026,7 @@ Redistribution and use in source and binary forms, with or without modification,
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ------------------------------------------------------------------------------
 
-[4] BSD-3-Clause, used by these crates under their copyright notices:
+[5] BSD-3-Clause, used by these crates under their copyright notices:
 
   tiny-skia 0.12.0: Copyright (c) 2011 Google Inc. All rights reserved. / Copyright (c) 2020 Yevhenii Reizner All rights reserved.
   tiny-skia-path 0.12.0: Copyright (c) 2011 Google Inc. All rights reserved. / Copyright (c) 2020 Yevhenii Reizner All rights reserved.
@@ -896,7 +1060,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ------------------------------------------------------------------------------
 
-[5] ISC, used by these crates under their copyright notices:
+[6] ISC, used by these crates under their copyright notices:
 
   libloading 0.9.0: Copyright © 2015, Simonas Kazlauskas
 
@@ -912,18 +1076,13 @@ NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE US
 THIS SOFTWARE.
 ------------------------------------------------------------------------------
 
-[6] MIT, used by these crates under their copyright notices:
+[7] MIT, used by these crates under their copyright notices:
 
   adler2 2.0.1
   aead 0.6.1: Copyright (c) 2019-2026 The RustCrypto Project Developers / Copyright (c) 2019 MobileCoin, LLC
   aes 0.9.0: Copyright (c) 2018-2024 The RustCrypto Project Developers / Copyright (c) 2018 Artyom Pavlov
   aes-gcm 0.11.0: Copyright (c) 2019-2026 The RustCrypto Project Developers
   aho-corasick 1.1.4: Copyright (c) 2015 Andrew Gallant
-  anstream 1.0.0: Copyright (c) Individual contributors
-  anstyle 1.0.14: Copyright (c) Individual contributors
-  anstyle-parse 1.0.0: Copyright (c) Individual contributors
-  anstyle-query 1.1.5: Copyright (c) Individual contributors
-  anstyle-wincon 3.0.11: Copyright (c) Individual contributors
   arrayvec 0.7.6: Copyright (c) Ulrik Sverdrup "bluss" 2015-2023
   asn1-rs 0.7.2: Copyright (c) 2017 Pierre Chifflier
   asn1-rs-derive 0.6.0: Copyright (c) 2017 Pierre Chifflier
@@ -946,23 +1105,21 @@ THIS SOFTWARE.
   chacha20 0.10.1: Copyright (c) 2019-2026 The RustCrypto Project Developers
   cipher 0.5.1: Copyright (c) 2016-2025 RustCrypto Developers
   cmov 0.5.4: Copyright (c) 2022-2026 The RustCrypto Project Developers
-  cms 0.3.0-pre.1: Copyright (c) 2020-2025 The RustCrypto Project Developers
-  colorchoice 1.0.5: Copyright (c) Individual contributors
+  cms 0.3.0-rc.2: Copyright (c) 2020-2025 The RustCrypto Project Developers
   const-oid 0.10.2: Copyright (c) 2020-2026 The RustCrypto Project Developers
-  core-foundation-sys 0.8.7: Copyright (c) 2012-2013 Mozilla Foundation
   cpubits 0.1.1: Copyright (c) 2023-2026 The RustCrypto Project Developers
   cpufeatures 0.3.0: Copyright (c) 2020-2025 The RustCrypto Project Developers
   crc32fast 1.5.0: Copyright (c) 2018 Sam Rijs, Alex Crichton and contributors
   crossbeam-deque 0.8.6: Copyright (c) 2019 The Crossbeam Project Developers
   crossbeam-epoch 0.9.18: Copyright (c) 2019 The Crossbeam Project Developers
   crossbeam-utils 0.8.21: Copyright (c) 2019 The Crossbeam Project Developers
-  crypto-bigint 0.7.5: Copyright (c) 2021-2026 The RustCrypto Project Developers
+  crypto-bigint 0.7.12: Copyright (c) 2021-2026 The RustCrypto Project Developers
   crypto-common 0.2.1: Copyright (c) 2021-2026 RustCrypto Developers
   ctr 0.10.0: Copyright (c) 2018-2022 RustCrypto Developers / Copyright (c) 2018 Artyom Pavlov
-  ctutils 0.4.2: Copyright (c) 2025-2026 The RustCrypto Project Developers
+  ctutils 0.4.9: Copyright (c) 2025-2026 The RustCrypto Project Developers
   data-encoding 2.11.1: Copyright (c) 2015-2020 Julien Cretin / Copyright (c) 2017-2020 Google Inc.
   debug_unsafe 0.1.4: Copyright (c) 2025 Dmitry Rodionov
-  der 0.8.1: Copyright (c) 2020-2026 The RustCrypto Project Developers
+  der 0.8.3: Copyright (c) 2020-2026 The RustCrypto Project Developers
   der-parser 10.0.0: Copyright (c) 2017 Pierre Chifflier
   der_derive 0.8.0: Copyright (c) 2020-2025 The RustCrypto Project Developers
   deranged 0.5.8: Copyright (c) 2024 Jacob Pratt et al.
@@ -974,8 +1131,6 @@ THIS SOFTWARE.
   either 1.15.0: Copyright (c) 2015
   elliptic-curve 0.14.1: Copyright (c) 2020-2026 RustCrypto Developers
   encoding_rs 0.8.35: Copyright Mozilla Foundation
-  env_filter 1.0.1: Copyright (c) Individual contributors
-  env_logger 0.11.10: Copyright (c) Individual contributors
   equivalent 1.0.2: Copyright (c) 2016--2023
   euclid 0.22.14: Copyright (c) 2012-2013 Mozilla Foundation
   fast-float2 0.2.3
@@ -985,27 +1140,28 @@ THIS SOFTWARE.
   ff 0.14.0: Copyright (c) 2017 Sean Bowe
   flate2 1.1.9: Copyright (c) 2014-2026 Alex Crichton
   font-types 0.10.1: Copyright (c) 2019 Colin Rothfels
-  font-types 0.12.5: Copyright (c) 2019 Fontations Developers
+  font-types 0.12.7: Copyright (c) 2019 Fontations Developers
   fontconfig-parser 0.5.8: Copyright (c) 2021 Riey
   fontdb 0.24.0: Copyright (c) 2020 Yevhenii Reizner
   getrandom 0.4.2: Copyright (c) 2018-2026 The rust-random Project Developers / Copyright (c) 2014 The Rust Project Developers
   ghash 0.6.0: Copyright (c) 2019-2026 The RustCrypto Project Developers
   group 0.14.0
   half 2.7.1
-  harfrust 0.13.3: Copyright (c) HarfBuzz developers / Copyright (c) 2020 Yevhenii Reizner
+  harfrust 0.16.2: Copyright (c) HarfBuzz developers / Copyright (c) 2020 Yevhenii Reizner
   hashbrown 0.17.1: Copyright (c) 2016 Amanieu d'Antras
   heck 0.5.0: Copyright (c) 2015 The Rust Project Developers
   hex 0.4.3: Copyright (c) 2013-2014 The Rust Project Developers. / Copyright (c) 2015-2020 The rust-hex Developers
   hmac 0.13.0: Copyright (c) 2017 Artyom Pavlov
   hybrid-array 0.4.14: Copyright (c) 2022-2026 The RustCrypto Project Developers
-  iana-time-zone 0.1.65: Copyright (c) 2020 Andrew D. Straw
   image 0.25.10
   indexmap 2.14.0: Copyright (c) 2016--2017
   inout 0.2.2: Copyright (c) 2022-2025 The RustCrypto Project Developers / Copyright (c) 2022 Artyom Pavlov
   inventory 0.3.24
-  is_terminal_polyfill 1.70.2: Copyright (c) Individual contributors
   itoa 1.0.18
-  jiff 0.2.24: Copyright (c) 2015 Andrew Gallant
+  jiff 1.1.1: Copyright (c) 2015 Andrew Gallant
+  jiff-core 1.1.1: Copyright (c) 2015 Andrew Gallant
+  jiff-tzdb 1.0.0: Copyright (c) 2015 Andrew Gallant
+  jiff-tzdb-platform 1.0.0: Copyright (c) 2015 Andrew Gallant
   jpeg-decoder 0.3.2: Copyright (c) 2016 The jpeg-decoder Developers
   kurbo 0.12.0: Copyright (c) 2018 Raph Levien
   lazy_static 1.5.0: Copyright (c) 2010 The Rust Project Developers
@@ -1017,28 +1173,28 @@ THIS SOFTWARE.
   memmap2 0.9.11: Copyright (c) 2020 Yevhenii Reizner / Copyright (c) 2015 Dan Burkert
   minimal-lexical 0.2.1
   miniz_oxide 0.8.9: Copyright 2013-2014 RAD Game Tools and Valve Software / Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC / Copyright (c) 2017 Frommi / Copyright (c) 2017-2024 oyvindln
+  nix 0.32.0: Copyright (c) 2015 Carl Lerche + nix-rust Authors
   nom 7.1.3: Copyright (c) 2014-2019 Geoffroy Couprie
   nom 8.0.0: Copyright (c) 2014-2019 Geoffroy Couprie
   num-bigint 0.4.8: Copyright (c) 2014 The Rust Project Developers
   num-conv 0.2.2: Copyright (c) Jacob Pratt
   num-integer 0.1.47: Copyright (c) 2014 The Rust Project Developers
   num-traits 0.2.19: Copyright (c) 2014 The Rust Project Developers
-  office_oxide 0.1.11: Copyright (c) 2026 Yury Fedoseev
+  office_oxide 0.1.17: Copyright (c) 2026 Yury Fedoseev
   oid-registry 0.8.1: Copyright (c) 2017 Pierre Chifflier
   once_cell 1.21.4
-  once_cell_polyfill 1.70.2: Copyright (c) Individual contributors
-  p12-keystore 0.3.1: Copyright (c) Dmitry Pankratov <dmitry@pankratov.net>
+  p12-keystore 0.4.3: Copyright (c) Dmitry Pankratov <dmitry@pankratov.net>
   p256 0.14.0: Copyright (c) 2020-2026 RustCrypto Developers
   p384 0.14.0: Copyright (c) 2020-2021 RustCrypto Developers
   pbkdf2 0.13.0: Copyright (c) 2017 Artyom Pavlov / Copyright (c) 2018-2023 The RustCrypto Project Developers
-  pdf_oxide 0.3.78: Copyright (c) 2025-present Yury Fedoseev
+  pdf_oxide 0.3.82: Copyright (c) 2025-present Yury Fedoseev
   pem-rfc7468 1.0.0: Copyright (c) 2021-2025 The RustCrypto Project Developers
   phf 0.14.0: Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
   phf_generator 0.14.0: Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
   phf_macros 0.14.0: Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
   phf_shared 0.14.0: Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
-  pkcs1 0.8.0-rc.4: Copyright (c) 2021-2025 The RustCrypto Project Developers
-  pkcs12 0.2.0-pre.0: Copyright (c) 2022-2025 The RustCrypto Project Developers
+  pkcs1 0.8.0: Copyright (c) 2021-2026 The RustCrypto Project Developers
+  pkcs12 0.2.0-rc.0: Copyright (c) 2022-2026 The RustCrypto Project Developers
   pkcs5 0.8.1: Copyright (c) 2021-2026 The RustCrypto Project Developers
   pkcs8 0.11.0: Copyright (c) 2020-2026 The RustCrypto Project Developers
   png 0.18.1: Copyright (c) 2015 nwin
@@ -1049,9 +1205,8 @@ THIS SOFTWARE.
   proc-macro2 1.0.106
   psm 0.1.24: Copyright © 2018, Simonas Kazlauskas
   qcms 0.3.0: Copyright (c) Jeff Muizelaar, Benoit Girard, Andrew Osmond
-  qrcode 0.14.1: Copyright (c) 2016 kennytm
+  qrcode 0.15.0: Copyright (c) 2016 kennytm
   quick-error 2.0.1: Copyright (c) 2015 The quick-error Developers
-  quick-xml 0.41.0: Copyright (c) 2016 Johann Tuffe
   quick-xml 0.42.0: Copyright (c) 2016 Johann Tuffe
   quote 1.0.45
   rand 0.10.2: Copyright 2018 Developers of the Rand project / Copyright (c) 2014 The Rust Project Developers
@@ -1060,13 +1215,13 @@ THIS SOFTWARE.
   rayon-core 1.13.0: Copyright (c) 2010 The Rust Project Developers
   rc2 0.9.0: Copyright (c) 2017-2024 The RustCrypto Project Developers / Copyright (c) 2017 Damian Czaja
   read-fonts 0.35.0: Copyright (c) 2019 Colin Rothfels
-  read-fonts 0.43.3: Copyright (c) 2019 Fontations Developers
+  read-fonts 0.47.0: Copyright (c) 2019 Fontations Developers
   regex 1.13.1: Copyright (c) 2014 The Rust Project Developers
   regex-automata 0.4.18: Copyright (c) 2014 The Rust Project Developers
   regex-syntax 0.8.11: Copyright (c) 2014 The Rust Project Developers
   rfc6979 0.6.0: Copyright (c) 2018-2026 RustCrypto Developers
   roxmltree 0.20.0: Copyright (c) 2018 Yevhenii Reizner
-  rsa 0.10.0-rc.18
+  rsa 0.10.0
   rustc-hash 2.1.2
   rusticata-macros 4.1.0: Copyright (c) 2017 Pierre Chifflier
   rustler 0.37.4: Copyright (c) Hansihe <me@hansihe.com>
@@ -1086,15 +1241,16 @@ THIS SOFTWARE.
   simd-adler32 0.3.9: Copyright (c) [2021] [Marvin Countryman]
   skrifa 0.37.0: Copyright (c) 2019 Colin Rothfels
   smallvec 1.16.1: Copyright (c) 2018 The Servo Project Developers
-  spki 0.8.0: Copyright (c) 2021-2026 The RustCrypto Project Developers
+  spki 0.8.1: Copyright (c) 2021-2026 The RustCrypto Project Developers
+  stable_deref_trait 1.2.1: Copyright (c) 2017 Robert Grosse
   stacker 0.1.25: Copyright (c) 2014 Alex Crichton
   strict-num 0.1.1: Copyright (c) 2022 Yevhenii Reizner
-  stringprep 0.1.5: Copyright (c) 2017 The rust-stringprep Developers
   subsetter 0.2.3
   syn 2.0.117
   syn 3.0.3
   synstructure 0.13.2: Copyright 2016 Nika Layzell
-  taffy 0.14.0: Copyright (c) Alice Cecile <alice.i.cecile@gmail.com>, Johnathan Kelley <jkelleyrtp@gmail.com>, Nico Burns <nico@nicoburns.com>
+  synstructure 0.14.0: Copyright 2016 Nika Layzell
+  taffy 0.17.0: Copyright (c) Alice Cecile <alice.i.cecile@gmail.com>, Johnathan Kelley <jkelleyrtp@gmail.com>, Nico Burns <nico@nicoburns.com>
   thiserror 2.0.18
   thiserror-impl 2.0.18
   tiff 0.11.3: Copyright (c) 2018 PistonDevelopers
@@ -1104,18 +1260,17 @@ THIS SOFTWARE.
   tinyvec 1.11.0
   tinyvec_macros 0.1.1: Copyright (c) 2020 Soveu
   ttf-parser 0.25.1: Copyright (c) 2018 Yevhenii Reizner
-  typed-path 0.12.3
+  typed-path 0.13.0
   typenum 1.20.0: Copyright (c) 2014 Paho Lurie-Gregg
   unicode-bidi 0.3.18: Copyright (c) 2015 The Rust Project Developers
   unicode-ident 1.0.24
   unicode-normalization 0.1.25: Copyright (c) 2015 The Rust Project Developers
   unicode-properties 0.1.4: Copyright (c) 2015 The Rust Project Developers
+  unicode-script 0.5.9: Copyright (c) 2019 Manish Goregaokar
   unicode-segmentation 1.13.3: Copyright (c) 2015 The Rust Project Developers
   universal-hash 0.6.1: Copyright (c) 2019-2025 RustCrypto Developers
-  utf8parse 0.2.2: Copyright (c) 2016 Joe Wilm
   uuid 1.26.1: Copyright (c) 2014 The Rust Project Developers / Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon
   weezl 0.1.12: Copyright (c) HeroicKatora 2020
-  weezl 0.2.1: Copyright (c) HeroicKatora 2020
   wnaf 0.14.0: Copyright (c) 2026 RustCrypto Developers / Copyright (c) 2018-2025 `group` crate developers
   write-fonts 0.43.0: Copyright (c) 2019 Colin Rothfels
   x509-cert 0.3.0: Copyright (c) 2021-2025 The RustCrypto Project Developers
@@ -1123,7 +1278,8 @@ THIS SOFTWARE.
   zerocopy 0.8.48: Copyright 2023 The Fuchsia Authors
   zerocopy-derive 0.8.48: Copyright 2023 The Fuchsia Authors
   zeroize 1.9.0: Copyright (c) 2018-2026 The RustCrypto Project Developers
-  zip 8.6.0: Copyright (c) 2014 Mathijs van de Nes
+  zeroize_derive 1.5.0: Copyright (c) 2019-2026 The RustCrypto Project Developers
+  zip 9.10.1: Copyright (c) 2014 Mathijs van de Nes
   zmij 1.0.21
   zune-core 0.5.1: Copyright (c) zune-image developers
   zune-jpeg 0.5.15: Copyright (c) zune-image developers
@@ -1153,7 +1309,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ------------------------------------------------------------------------------
 
-[7] MIT, used by these crates under their copyright notices:
+[8] MIT, used by these crates under their copyright notices:
 
   bytemuck 1.25.0: Copyright (c) 2019 Daniel "Lokathor" Gee.
   bytemuck_derive 1.10.2: Copyright (c) 2019 Daniel "Lokathor" Gee.
@@ -1165,256 +1321,13 @@ The above copyright notice and this permission notice (including the next paragr
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ------------------------------------------------------------------------------
 
-[8] MIT, used by these crates under their copyright notices:
-
-  chrono 0.4.44: Copyright (c) 2014, Kang Seonghoon. / Copyright [yyyy] [name of copyright owner]
-
-Rust-chrono is dual-licensed under The MIT License [1] and
-Apache 2.0 License [2]. Copyright (c) 2014--2026, Kang Seonghoon and
-contributors.
-
-Nota Bene: This is same as the Rust Project's own license.
-
-
-[1]: <http://opensource.org/licenses/MIT>, which is reproduced below:
-
-~~~~
-
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-~~~~
-
-
-[2]: <http://www.apache.org/licenses/LICENSE-2.0>, which is reproduced below:
-
-~~~~
-                              Apache License
-                        Version 2.0, January 2004
-                     http://www.apache.org/licenses/
-
-TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
-
-1. Definitions.
-
-   "License" shall mean the terms and conditions for use, reproduction,
-   and distribution as defined by Sections 1 through 9 of this document.
-
-   "Licensor" shall mean the copyright owner or entity authorized by
-   the copyright owner that is granting the License.
-
-   "Legal Entity" shall mean the union of the acting entity and all
-   other entities that control, are controlled by, or are under common
-   control with that entity. For the purposes of this definition,
-   "control" means (i) the power, direct or indirect, to cause the
-   direction or management of such entity, whether by contract or
-   otherwise, or (ii) ownership of fifty percent (50%) or more of the
-   outstanding shares, or (iii) beneficial ownership of such entity.
-
-   "You" (or "Your") shall mean an individual or Legal Entity
-   exercising permissions granted by this License.
-
-   "Source" form shall mean the preferred form for making modifications,
-   including but not limited to software source code, documentation
-   source, and configuration files.
-
-   "Object" form shall mean any form resulting from mechanical
-   transformation or translation of a Source form, including but
-   not limited to compiled object code, generated documentation,
-   and conversions to other media types.
-
-   "Work" shall mean the work of authorship, whether in Source or
-   Object form, made available under the License, as indicated by a
-   copyright notice that is included in or attached to the work
-   (an example is provided in the Appendix below).
-
-   "Derivative Works" shall mean any work, whether in Source or Object
-   form, that is based on (or derived from) the Work and for which the
-   editorial revisions, annotations, elaborations, or other modifications
-   represent, as a whole, an original work of authorship. For the purposes
-   of this License, Derivative Works shall not include works that remain
-   separable from, or merely link (or bind by name) to the interfaces of,
-   the Work and Derivative Works thereof.
-
-   "Contribution" shall mean any work of authorship, including
-   the original version of the Work and any modifications or additions
-   to that Work or Derivative Works thereof, that is intentionally
-   submitted to Licensor for inclusion in the Work by the copyright owner
-   or by an individual or Legal Entity authorized to submit on behalf of
-   the copyright owner. For the purposes of this definition, "submitted"
-   means any form of electronic, verbal, or written communication sent
-   to the Licensor or its representatives, including but not limited to
-   communication on electronic mailing lists, source code control systems,
-   and issue tracking systems that are managed by, or on behalf of, the
-   Licensor for the purpose of discussing and improving the Work, but
-   excluding communication that is conspicuously marked or otherwise
-   designated in writing by the copyright owner as "Not a Contribution."
-
-   "Contributor" shall mean Licensor and any individual or Legal Entity
-   on behalf of whom a Contribution has been received by Licensor and
-   subsequently incorporated within the Work.
-
-2. Grant of Copyright License. Subject to the terms and conditions of
-   this License, each Contributor hereby grants to You a perpetual,
-   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-   copyright license to reproduce, prepare Derivative Works of,
-   publicly display, publicly perform, sublicense, and distribute the
-   Work and such Derivative Works in Source or Object form.
-
-3. Grant of Patent License. Subject to the terms and conditions of
-   this License, each Contributor hereby grants to You a perpetual,
-   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-   (except as stated in this section) patent license to make, have made,
-   use, offer to sell, sell, import, and otherwise transfer the Work,
-   where such license applies only to those patent claims licensable
-   by such Contributor that are necessarily infringed by their
-   Contribution(s) alone or by combination of their Contribution(s)
-   with the Work to which such Contribution(s) was submitted. If You
-   institute patent litigation against any entity (including a
-   cross-claim or counterclaim in a lawsuit) alleging that the Work
-   or a Contribution incorporated within the Work constitutes direct
-   or contributory patent infringement, then any patent licenses
-   granted to You under this License for that Work shall terminate
-   as of the date such litigation is filed.
-
-4. Redistribution. You may reproduce and distribute copies of the
-   Work or Derivative Works thereof in any medium, with or without
-   modifications, and in Source or Object form, provided that You
-   meet the following conditions:
-
-   (a) You must give any other recipients of the Work or
-       Derivative Works a copy of this License; and
-
-   (b) You must cause any modified files to carry prominent notices
-       stating that You changed the files; and
-
-   (c) You must retain, in the Source form of any Derivative Works
-       that You distribute, all copyright, patent, trademark, and
-       attribution notices from the Source form of the Work,
-       excluding those notices that do not pertain to any part of
-       the Derivative Works; and
-
-   (d) If the Work includes a "NOTICE" text file as part of its
-       distribution, then any Derivative Works that You distribute must
-       include a readable copy of the attribution notices contained
-       within such NOTICE file, excluding those notices that do not
-       pertain to any part of the Derivative Works, in at least one
-       of the following places: within a NOTICE text file distributed
-       as part of the Derivative Works; within the Source form or
-       documentation, if provided along with the Derivative Works; or,
-       within a display generated by the Derivative Works, if and
-       wherever such third-party notices normally appear. The contents
-       of the NOTICE file are for informational purposes only and
-       do not modify the License. You may add Your own attribution
-       notices within Derivative Works that You distribute, alongside
-       or as an addendum to the NOTICE text from the Work, provided
-       that such additional attribution notices cannot be construed
-       as modifying the License.
-
-   You may add Your own copyright statement to Your modifications and
-   may provide additional or different license terms and conditions
-   for use, reproduction, or distribution of Your modifications, or
-   for any such Derivative Works as a whole, provided Your use,
-   reproduction, and distribution of the Work otherwise complies with
-   the conditions stated in this License.
-
-5. Submission of Contributions. Unless You explicitly state otherwise,
-   any Contribution intentionally submitted for inclusion in the Work
-   by You to the Licensor shall be under the terms and conditions of
-   this License, without any additional terms or conditions.
-   Notwithstanding the above, nothing herein shall supersede or modify
-   the terms of any separate license agreement you may have executed
-   with Licensor regarding such Contributions.
-
-6. Trademarks. This License does not grant permission to use the trade
-   names, trademarks, service marks, or product names of the Licensor,
-   except as required for reasonable and customary use in describing the
-   origin of the Work and reproducing the content of the NOTICE file.
-
-7. Disclaimer of Warranty. Unless required by applicable law or
-   agreed to in writing, Licensor provides the Work (and each
-   Contributor provides its Contributions) on an "AS IS" BASIS,
-   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
-   implied, including, without limitation, any warranties or conditions
-   of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
-   PARTICULAR PURPOSE. You are solely responsible for determining the
-   appropriateness of using or redistributing the Work and assume any
-   risks associated with Your exercise of permissions under this License.
-
-8. Limitation of Liability. In no event and under no legal theory,
-   whether in tort (including negligence), contract, or otherwise,
-   unless required by applicable law (such as deliberate and grossly
-   negligent acts) or agreed to in writing, shall any Contributor be
-   liable to You for damages, including any direct, indirect, special,
-   incidental, or consequential damages of any character arising as a
-   result of this License or out of the use or inability to use the
-   Work (including but not limited to damages for loss of goodwill,
-   work stoppage, computer failure or malfunction, or any and all
-   other commercial damages or losses), even if such Contributor
-   has been advised of the possibility of such damages.
-
-9. Accepting Warranty or Additional Liability. While redistributing
-   the Work or Derivative Works thereof, You may choose to offer,
-   and charge a fee for, acceptance of support, warranty, indemnity,
-   or other liability obligations and/or rights consistent with this
-   License. However, in accepting such obligations, You may act only
-   on Your own behalf and on Your sole responsibility, not on behalf
-   of any other Contributor, and only if You agree to indemnify,
-   defend, and hold each Contributor harmless for any liability
-   incurred by, or claims asserted against, such Contributor by reason
-   of your accepting any such warranty or additional liability.
-
-END OF TERMS AND CONDITIONS
-
-APPENDIX: How to apply the Apache License to your work.
-
-   To apply the Apache License to your work, attach the following
-   boilerplate notice, with the fields enclosed by brackets "[]"
-   replaced with your own identifying information. (Don't include
-   the brackets!)  The text should be enclosed in the appropriate
-   comment syntax for the file format. We also recommend that a
-   file or class name and description of purpose be included on the
-   same "printed page" as the copyright notice for easier
-   identification within third-party archives.
-
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-	http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-~~~~
-------------------------------------------------------------------------------
-
 [9] MIT, used by these crates under their copyright notices:
 
   crypto-primes 0.7.2: Copyright 2022-* Bogdan Opanchuk
   fax 0.2.7: Copyright © 2021 The pdf-rs contributers.
-  fax 0.3.0: Copyright © 2021 The pdf-rs contributers.
-  hayro-ccitt 0.3.0: Copyright (c) The Hayro Authors
-  hayro-jbig2 0.3.0: Copyright (c) The Hayro Authors
-  hayro-jpeg2000 0.4.0: Copyright (c) The Hayro Authors
+  hayro-ccitt 0.6.0: Copyright (c) The Hayro Authors
+  hayro-jbig2 0.5.0: Copyright (c) The Hayro Authors
+  hayro-jpeg2000 0.6.0: Copyright (c) The Hayro Authors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the “Software”), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
@@ -1451,12 +1364,7 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 [11] MIT, used by these crates under their copyright notices:
 
-  windows-core 0.62.2: Copyright (c) Microsoft Corporation.
-  windows-implement 0.60.2: Copyright (c) Microsoft Corporation.
-  windows-interface 0.59.3: Copyright (c) Microsoft Corporation.
   windows-link 0.2.1: Copyright (c) Microsoft Corporation.
-  windows-result 0.4.1: Copyright (c) Microsoft Corporation.
-  windows-strings 0.5.1: Copyright (c) Microsoft Corporation.
   windows-sys 0.61.2: Copyright (c) Microsoft Corporation.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -1522,8 +1430,63 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 ------------------------------------------------------------------------------
 
-[13] Zlib, used by these crates under their copyright notices:
+[13] Unicode-3.0, used by these crates under their copyright notices:
 
+  yoke 0.8.4: Copyright © 2020-2024 Unicode, Inc.
+  yoke-derive 0.8.4: Copyright © 2020-2024 Unicode, Inc.
+  zerofrom 0.1.8: Copyright © 2020-2024 Unicode, Inc.
+  zerofrom-derive 0.1.8: Copyright © 2020-2024 Unicode, Inc.
+
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+
+SPDX-License-Identifier: Unicode-3.0
+
+—
+
+Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
+ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
+------------------------------------------------------------------------------
+
+[14] Zlib, used by these crates under their copyright notices:
+
+  foldhash 0.2.0: Copyright (c) 2024 Orson Peters
   slotmap 1.1.1: Copyright (c) 2021 Orson Peters <orsonpeters@gmail.com>
   zlib-rs 0.6.3: (C) 2024 Trifecta Tech Foundation
 
@@ -1535,15 +1498,15 @@ Permission is granted to anyone to use this software for any purpose, including
 commercial applications, and to alter it and redistribute it freely, subject to
 the following restrictions:
 
- 1. The origin of this software must not be misrepresented; you must not claim
+1. The origin of this software must not be misrepresented; you must not claim
     that you wrote the original software. If you use this software in a product,
     an acknowledgment in the product documentation would be appreciated but is
     not required.
 
- 2. Altered source versions must be plainly marked as such, and must not be
+2. Altered source versions must be plainly marked as such, and must not be
     misrepresented as being the original software.
 
- 3. This notice may not be removed or altered from any source distribution.
+3. This notice may not be removed or altered from any source distribution.
 ------------------------------------------------------------------------------
 
 
@@ -1555,7 +1518,7 @@ Each NOTICE file is reproduced verbatim from its crate. Paths in it refer
 to that crate's own repository; of the files it names, only those listed
 under "Bundled data" above are part of this library.
 
-NOTICE of office_oxide 0.1.11
+NOTICE of office_oxide 0.1.17
 
 OfficeOxide
 Copyright (c) 2026 Yury Fedoseev and the OfficeOxide project contributors
@@ -1581,7 +1544,7 @@ respective licenses are listed in the dependency manifests (Cargo.toml /
 Cargo.lock and the per-binding package manifests).
 ------------------------------------------------------------------------------
 
-NOTICE of pdf_oxide 0.3.78
+NOTICE of pdf_oxide 0.3.82
 
 PDFOxide
 Copyright (c) 2025-2026 Yury Fedoseev and the PDFOxide project contributors
@@ -1605,6 +1568,86 @@ source-code license. See TRADEMARKS.md.
 Portions of this software incorporate third-party open-source components; their
 respective licenses are listed in the dependency manifests (Cargo.toml /
 Cargo.lock and the per-binding package manifests).
+
+--------------------------------------------------------------------------------
+Adobe CMap and character-collection data
+--------------------------------------------------------------------------------
+
+The predefined CMap table (src/fonts/predefined_cmaps.bin.br) and the CID to
+Unicode tables (src/fonts/cid_mappings/adobe_{japan1,gb1,cns1,korea1,kr}.bin)
+are generated from Adobe's
+cmap-resources (https://github.com/adobe-type-tools/cmap-resources) and
+mapping-resources-pdf (https://github.com/adobe-type-tools/mapping-resources-pdf)
+by scripts/gen_predefined_cmaps.py and scripts/gen_cid_unicode_tables.py, and are
+distributed under the following license:
+
+Copyright 1990-2023 Adobe (cmap-resources) and 1990-2019 Adobe
+(mapping-resources-pdf). All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+Redistributions of source code must retain the above copyright notice,
+this list of conditions and the following disclaimer.
+
+Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+Neither the name of Adobe nor the names of its contributors may be
+used to endorse or promote products derived from this software without
+specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+--------------------------------------------------------------------------------
+Adobe Glyph List
+--------------------------------------------------------------------------------
+
+The glyph-name to Unicode table (src/fonts/adobe_glyph_list.rs) is generated
+from the Adobe Glyph List (https://github.com/adobe-type-tools/agl-aglfn).
+
+Copyright 2002-2019 Adobe (http://www.adobe.com/).
+Licensed under the BSD 3-Clause License; the conditions and disclaimer are
+those of the Adobe CMap data section above, with "Adobe" as the copyright
+holder.
+
+--------------------------------------------------------------------------------
+Adobe Core 14 font metrics
+--------------------------------------------------------------------------------
+
+The Standard 14 advance widths and ink extents (src/fonts/font_dict.rs,
+src/fonts/std14_upper_widths.rs, src/fonts/std14_ink_extents.rs,
+src/fonts/symbol_dingbats_widths.rs) are values taken from Adobe's Core 14 AFM
+files. Copyright 1985-1997 Adobe Systems Incorporated. All Rights Reserved.
+Adobe's notice accompanying those files permits their use, copying and
+distribution for any purpose and without charge, with or without
+modification, provided that all copyright notices are retained and that
+modifications are noted. No AFM file is redistributed here; the values were
+extracted from them into the tables named above.
+
+--------------------------------------------------------------------------------
+nlohmann/json
+--------------------------------------------------------------------------------
+
+The C++ binding vendors the single-header JSON library
+(cpp/include/pdf_oxide/vendor/nlohmann/json.hpp, v3.12.0),
+https://github.com/nlohmann/json.
+
+Copyright 2013-2025 Niels Lohmann <https://nlohmann.me>.
+Licensed under the MIT License; the license text is retained in the file's
+header.
 ------------------------------------------------------------------------------
 
 NOTICE of subsetter 0.2.3

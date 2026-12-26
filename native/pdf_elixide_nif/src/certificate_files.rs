@@ -889,38 +889,4 @@ mod tests {
             Err(Unsupported(_))
         ));
     }
-
-    #[test]
-    fn pkcs12_reports_an_algorithm_this_build_lacks_as_unsupported() {
-        let mut pfx = Pfx::from_der(&fixture_bytes("certificate_chain.p12")).expect("pfx");
-        pfx.mac_data = None;
-
-        let mut safes =
-            AuthenticatedSafe::from_der(&octet_string_content(&pfx.auth_safe).unwrap()).unwrap();
-        let safe = safes
-            .iter_mut()
-            .find(|safe| safe.content_type == ID_ENCRYPTED_DATA)
-            .expect("an encrypted safe");
-        let mut encrypted = EncryptedData::from_der(&safe.content.to_der().unwrap()).unwrap();
-        let algorithm = &mut encrypted.enc_content_info.content_enc_alg;
-
-        // HMAC-SHA1 decodes as a PBKDF2 PRF, but `pkcs5` decrypts with it only
-        // under a feature this crate leaves off.
-        let mut parameters =
-            pbes2::Parameters::from_der(&algorithm.parameters.as_ref().unwrap().to_der().unwrap())
-                .unwrap();
-        let pbes2::Kdf::Pbkdf2(pbkdf2) = &mut parameters.kdf else {
-            panic!("fixture derives with PBKDF2");
-        };
-        pbkdf2.prf = pbes2::Pbkdf2Prf::HmacWithSha1;
-        algorithm.parameters = Some(der::Any::from_der(&parameters.to_der().unwrap()).unwrap());
-
-        safe.content = der::Any::from_der(&encrypted.to_der().unwrap()).unwrap();
-        pfx.auth_safe = data_content(safes.to_der().unwrap());
-
-        assert!(matches!(
-            pkcs12_certificates(&pfx.to_der().unwrap(), "pdf_elixide"),
-            Err(Unsupported(message)) if message.starts_with("PKCS#12 algorithm ")
-        ));
-    }
 }

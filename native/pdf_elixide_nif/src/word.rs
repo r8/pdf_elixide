@@ -13,6 +13,7 @@ pub struct WordNif {
     bold: bool,
     italic: bool,
     rotation: f32,
+    page_rotation: i32,
 }
 
 pub fn word_to_nif(word: Word, page: usize) -> WordNif {
@@ -25,6 +26,7 @@ pub fn word_to_nif(word: Word, page: usize) -> WordNif {
         bold: word.is_bold,
         italic: word.is_italic,
         rotation: finite(word.rotation_degrees),
+        page_rotation: word.page_rotation_applied,
     }
 }
 
@@ -51,6 +53,8 @@ mod tests {
             is_italic: false,
             mcid: None,
             sequence: 0,
+            bdc_seq: 0,
+            page_rotation_applied: 0,
             rotation_degrees: f32::NEG_INFINITY,
         };
 

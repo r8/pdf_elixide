@@ -22,10 +22,7 @@ use crate::{
         WordsOptionsNif,
     },
     fonts::{font_to_nif, page_font_set, FontNif},
-    form::{
-        document_form_field_to_nif, export_bytes, is_exportable, widgets_nif, FieldNif,
-        FormDataFormatNif,
-    },
+    form::{document_form_field_to_nif, export_bytes, widgets_nif, FieldNif, FormDataFormatNif},
     form_tree,
     fs_path::path_arg,
     geometry::{rect_from_f32_corners, RectNif},
@@ -35,7 +32,7 @@ use crate::{
     pages::{ensure_page_in_range, read_crop_box},
     paths::{path_to_nif, PathNif},
     resource::{Closable, DocumentResource},
-    search::{search_match_to_nif, SearchMatchNif, SearchOptionsNif, SearchRequest},
+    search::{search_match_to_nif, SearchMatchNif, SearchOptionsNif},
     span::{span_to_nif, SpanNif},
     split::{self, BookmarkSegmentNif, SplitOptionsNif},
     table::{table_to_nif, TableNif},
@@ -320,7 +317,10 @@ fn document_authenticate(
         // the handle; some of those caches have no clear site at all. Rebuilding
         // drops them. The fresh document is authenticated *before* the swap, so
         // a failure leaves the handle exactly as it was.
-        let fresh = PdfDocument::from_bytes(doc.source_bytes.clone()).map_err(to_nif_err)?;
+        let fresh = doc
+            .source_bytes()
+            .and_then(PdfDocument::from_bytes)
+            .map_err(to_nif_err)?;
         let result = fresh.authenticate(password.as_slice());
 
         // Absorb before `?` can discard the fresh document.
@@ -897,7 +897,8 @@ fn document_search(
 
         run_search(
             doc,
-            options.into_request(pattern),
+            &pattern,
+            options.into(),
             Some((page_index, page_index)),
         )
     })
@@ -911,7 +912,7 @@ fn document_all_search(
 ) -> NifResult<Vec<SearchMatchNif>> {
     resource
         .doc
-        .with_read(|doc| run_search(doc, options.into_request(pattern), None))
+        .with_read(|doc| run_search(doc, &pattern, options.into(), None))
 }
 
 // Inverted, so `start..=end` visits no page: upstream clamps the end to the
@@ -921,17 +922,17 @@ const EMPTY_PAGE_RANGE: (usize, usize) = (1, 0);
 
 fn run_search(
     doc: &OpenDocument,
-    request: SearchRequest,
+    pattern: &str,
+    search: SearchOptions,
     page_range: Option<(usize, usize)>,
 ) -> NifResult<Vec<SearchMatchNif>> {
-    // Compile before the per-page loop so empty searches still validate, using
-    // the caller's raw pattern when grouping would obscure its error message.
-    let probe = request
-        .options
+    // Compile before the per-page loop so empty searches still validate, without
+    // the whole-word wrapping that would obscure an error in the pattern.
+    let probe = search
         .clone()
+        .with_whole_word(false)
         .with_page_range(EMPTY_PAGE_RANGE.0, EMPTY_PAGE_RANGE.1);
-    let probed = request.raw_pattern.as_deref().unwrap_or(&request.pattern);
-    TextSearcher::search(doc, probed, &probe).map_err(to_search_err)?;
+    TextSearcher::search(doc, pattern, &probe).map_err(to_search_err)?;
 
     // The probe above has already validated the pattern on a zero-page document.
     let Some(last) = doc.page_count().map_err(to_nif_err)?.checked_sub(1) else {
@@ -939,29 +940,19 @@ fn run_search(
     };
     let (start, end) = page_range.unwrap_or((0, last));
     let end = end.min(last);
-    let max_results = request.options.max_results;
+    let max_results = search.max_results;
 
     // Resolve each page's runs while the search extraction is still cached.
     let mut matches = Vec::new();
     for page in start..=end {
-        let options = request.options.clone().with_page_range(page, page);
-        let hits = TextSearcher::search(doc, &request.pattern, &options).map_err(to_search_err)?;
+        let options = search.clone().with_page_range(page, page);
+        let hits = TextSearcher::search(doc, pattern, &options).map_err(to_search_err)?;
         if hits.is_empty() {
             continue;
         }
 
-        let runs = doc
-            .search_runs
-            .get_or_fill(page, || doc.extract_spans(page))
-            .map_err(to_nif_err)?;
-        for hit in hits {
-            matches.push(search_match_to_nif(hit, &runs).ok_or_else(|| {
-                tagged_err(
-                    atoms::other(),
-                    format!("page {page}: search match names runs the page's spans do not contain"),
-                )
-            })?);
-        }
+        let runs = doc.search_runs.get_or_fill(doc, page).map_err(to_nif_err)?;
+        matches.extend(hits.into_iter().map(|hit| search_match_to_nif(hit, &runs)));
 
         if max_results > 0 && matches.len() >= max_results {
             matches.truncate(max_results);
@@ -971,21 +962,14 @@ fn run_search(
     Ok(matches)
 }
 
-// A pattern that matches nothing, so a one-page search only builds that
-// page's index.
-const NEVER_MATCHES: &str = r"[^\s\S]";
-
 #[rustler::nif(schedule = "DirtyCpu")]
 fn document_prepare_search(resource: ResourceArc<DocumentResource>) -> NifResult<Atom> {
     resource.doc.with_read(|doc| {
-        // Interleave the two caches so each page is extracted once.
+        // Reading a page's runs also builds its search index.
         let count = doc.page_count().map_err(to_nif_err)?;
         for page in 0..count {
             doc.search_runs
-                .get_or_fill(page, || doc.extract_spans(page))
-                .map_err(|e| to_nif_page_err(page, e))?;
-            let options = SearchOptions::new().with_page_range(page, page);
-            TextSearcher::search(doc, NEVER_MATCHES, &options)
+                .get_or_fill(doc, page)
                 .map_err(|e| to_nif_page_err(page, e))?;
         }
         Ok(atoms::ok())
@@ -1256,13 +1240,14 @@ fn document_form_fields(resource: ResourceArc<DocumentResource>) -> NifResult<Ve
 
         Ok(fields
             .into_iter()
-            .filter(|field| !resolved.is_signature(&field.full_name))
-            .filter_map(|field| {
-                let attrs = resolved.attrs(&field.full_name);
-                let on_states = resolved.on_states(&field.full_name);
-                let widgets = widgets_nif(resolved.widgets(&field.full_name), Some);
+            .enumerate()
+            .filter(|(row, _)| !resolved.is_signature_row(*row))
+            .filter_map(|(row, field)| {
+                let options = resolved.row_options(row);
+                let on_states = resolved.row_on_states(row);
+                let widgets = widgets_nif(resolved.row_widgets(row), Some);
 
-                document_form_field_to_nif(field, attrs, on_states, widgets)
+                document_form_field_to_nif(field, options, on_states, widgets)
             })
             .collect())
     })
@@ -1280,7 +1265,9 @@ fn document_export_form_data(
         // The writers do not omit signature fields themselves.
         let fields = fields
             .into_iter()
-            .filter(|field| is_exportable(field, &resolved))
+            .enumerate()
+            .filter(|(row, _)| !resolved.is_signature_row(*row))
+            .map(|(_, field)| field)
             .collect();
 
         owned_binary(&export_bytes(fields, format, file_spec)?, "form data")
@@ -1290,7 +1277,7 @@ fn document_export_form_data(
 #[cfg(test)]
 mod tests {
     use pdf_oxide::{
-        geometry::Rect, layout::RectFilterMode, search::SearchOptions,
+        geometry::Rect, layout::RectFilterMode,
         structure::spatial_table_detector::TableDetectionConfig,
     };
 
@@ -1304,19 +1291,6 @@ mod tests {
         )
     }
 
-    // The non-finite-float family: each is an upstream path that overflows an
-    // f32 into the boundary clamp.
-    #[test]
-    fn upstream_still_emits_an_infinite_span_size_for_a_huge_text_matrix() {
-        let doc = PdfDocument::open(fixture("unbounded_text_matrix.pdf")).expect("fixture opens");
-        let spans = doc.extract_spans(0).expect("spans");
-        assert_eq!(spans.len(), 1);
-        let span = &spans[0];
-        assert!(span.font_size.is_infinite(), "{}", span.font_size);
-        assert!(span.bbox.width.is_infinite(), "{}", span.bbox.width);
-        assert!(span.bbox.height.is_infinite(), "{}", span.bbox.height);
-    }
-
     #[test]
     fn upstream_still_composes_an_infinite_image_ctm() {
         let doc = PdfDocument::open(fixture("unbounded_image_matrix.pdf")).expect("fixture opens");
@@ -1326,28 +1300,6 @@ mod tests {
         assert!(a.is_infinite(), "{a}");
         assert!(d.is_infinite(), "{d}");
         assert_eq!((b, c, e, f), (0.0, 0.0, 0.0, 0.0));
-    }
-
-    #[test]
-    fn upstream_still_serves_pre_authentication_caches_after_authenticate() {
-        let doc = PdfDocument::open(fixture("encrypted.pdf")).expect("fixture opens");
-        let search = |doc: &PdfDocument| {
-            TextSearcher::search(doc, "Page", &SearchOptions::new()).expect("search runs")
-        };
-        assert!(doc.extract_spans(0).expect("spans").is_empty());
-        assert!(doc.extract_chars(0).expect("chars").is_empty());
-        assert!(search(&doc).is_empty());
-
-        assert!(doc.authenticate(b"secret").expect("authenticate runs"));
-        assert!(doc.extract_spans(0).expect("spans").is_empty());
-        assert!(doc.extract_chars(0).expect("chars").is_empty());
-        assert!(search(&doc).is_empty());
-
-        // The control: authenticated before any read, the same file has text.
-        let fresh = PdfDocument::open(fixture("encrypted.pdf")).expect("fixture opens");
-        assert!(fresh.authenticate(b"secret").expect("authenticate runs"));
-        assert!(!fresh.extract_spans(0).expect("spans").is_empty());
-        assert!(!search(&fresh).is_empty());
     }
 
     #[test]
@@ -1368,37 +1320,6 @@ mod tests {
                 "{name}"
             );
         }
-    }
-
-    // Justifies the grouping in `SearchOptionsNif::into_request` and the
-    // raw-pattern probe in `run_search`.
-    #[test]
-    fn upstream_still_wraps_whole_word_without_grouping() {
-        let doc = PdfDocument::open(fixture("search.pdf")).expect("fixture opens");
-        let texts = |hits: Vec<pdf_oxide::search::SearchResult>| {
-            hits.into_iter().map(|hit| hit.text).collect::<Vec<_>>()
-        };
-
-        // Ungrouped, the leading boundary also admits the "cat" in "category".
-        let upstream = SearchOptions::new()
-            .with_literal(false)
-            .with_whole_word(true);
-        assert_eq!(
-            texts(TextSearcher::search(&doc, "cat|Report", &upstream).expect("upstream")),
-            ["Report", "cat", "cat"]
-        );
-
-        let request = SearchOptionsNif {
-            case_insensitive: false,
-            literal: false,
-            whole_word: true,
-            max_results: None,
-        }
-        .into_request("cat|Report".into());
-        assert_eq!(
-            texts(TextSearcher::search(&doc, &request.pattern, &request.options).expect("grouped")),
-            ["Report", "cat"]
-        );
     }
 
     // A filter given alone promises the default text, which holds only while

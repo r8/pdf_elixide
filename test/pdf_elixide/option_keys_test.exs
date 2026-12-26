@@ -20,25 +20,29 @@ defmodule PdfElixide.OptionKeysTest do
   @redaction_opts [
     edge_padding: 1.0,
     default_fill: %PdfElixide.Color.RGB{r: 1.0, g: 1.0, b: 1.0},
-    draw_default_overlay: false
+    draw_default_overlay: false,
+    strip_hidden_layers: false
   ]
 
-  @plain_text_create_opts [
+  @create_opts [
     title: "Title",
     author: "Author",
+    subject: "Subject",
+    keywords: "Keywords",
     page_size: {300.0, 400.0},
     margin_top: 10,
     margin_bottom: 10.0,
     margin_left: 10,
+    margin_right: 10.0,
+    font_size: 10.0,
     line_height: 1.2
   ]
-
-  @create_opts @plain_text_create_opts ++ [subject: "Subject", font_size: 10.0]
 
   @builder_new_opts [
     title: "Title",
     author: "Author",
     subject: "Subject",
+    keywords: "one, two",
     creator: "Creator",
     page_size: {300.0, 400.0},
     margin_top: 10,
@@ -52,7 +56,12 @@ defmodule PdfElixide.OptionKeysTest do
     footnotes: [font: :courier, font_size: 8]
   ]
 
-  @builder_output_opts [compress: false, garbage_collect: false, encryption: nil]
+  @builder_output_opts [
+    compress: false,
+    garbage_collect: false,
+    encryption: nil,
+    linearize: true
+  ]
 
   @image_create_opts [
     title: "Title",
@@ -68,9 +77,7 @@ defmodule PdfElixide.OptionKeysTest do
   @non_redaction_opts [
     scrub_metadata: false,
     remove_javascript: false,
-    remove_embedded_files: false,
-    optional_content: :keep,
-    emit_redaction_artifacts: true
+    remove_embedded_files: false
   ]
 
   @adaptive_opts [
@@ -197,7 +204,8 @@ defmodule PdfElixide.OptionKeysTest do
     incremental: false,
     compress: true,
     garbage_collect: true,
-    encryption: [user_password: "secret"]
+    encryption: [user_password: "secret"],
+    linearize: true
   ]
 
   @encryption_opts [
@@ -406,7 +414,7 @@ defmodule PdfElixide.OptionKeysTest do
     test "Editor.from_markdown/2, from_html/2 and from_plain_text/2" do
       accepts_each!(@create_opts, &Editor.from_markdown("Text", &1))
       accepts_each!(@create_opts, &Editor.from_html("Text", &1))
-      accepts_each!(@plain_text_create_opts, &Editor.from_plain_text("Text", &1))
+      accepts_each!(@create_opts, &Editor.from_plain_text("Text", &1))
     end
 
     test "Editor.from_images/2" do
@@ -958,14 +966,6 @@ defmodule PdfElixide.OptionKeysTest do
       for {key, value} <- @redaction_opts do
         assert_raise ArgumentError, ~r/#{inspect(key)}/, fn ->
           Editor.sanitize(editor, [{key, value}])
-        end
-      end
-    end
-
-    test "Editor.from_plain_text/2 takes no :subject or :font_size" do
-      for {key, value} <- @create_opts -- @plain_text_create_opts do
-        assert_raise ArgumentError, ~r/#{inspect(key)}/, fn ->
-          Editor.from_plain_text("Text", [{key, value}])
         end
       end
     end

@@ -17,19 +17,18 @@ crate-type = ["cdylib"]
 barcoders = { version = "=2.0.0", default-features = false, features = ["std"] }
 # Keep the PKCS#12 stack aligned with what `pdf_oxide` resolves.
 cbc = { version = "0.2", features = ["alloc", "block-padding"] }
-cms = "0.3.0-pre.1"
+cms = "0.3.0-rc.2"
 der = { version = "0.8", features = ["alloc", "derive", "oid", "pem"] }
 des = "0.9"
 hmac = "0.13"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 log = "0.4"
-# Deliberately newer than the version `pdf_oxide` locks; do not lower it to match.
-# Used directly only to detect a package's format.
-office_oxide = { version = "=0.1.11", default-features = false }
-pdf_oxide = { version = "=0.3.78", features = ["signatures", "rendering"] }
-pkcs12 = { version = "=0.2.0-pre.0", features = ["kdf"] }
+# Keep aligned with the version `pdf_oxide` locks. Used directly only to detect a package's format.
+office_oxide = { version = "=0.1.17", default-features = false }
+pdf_oxide = { version = "=0.3.82", features = ["signatures", "rendering"] }
+pkcs12 = { version = "=0.2.0-rc.0", features = ["kdf"] }
 pkcs5 = { version = "0.8", features = ["alloc", "pbes2"] }
-qrcode = { version = "=0.14.1", default-features = false }
+qrcode = { version = "=0.15.0", default-features = false }
 rc2 = "0.9"
 rustler = "0.37.4"
 # Keep aligned with the version `pdf_oxide` resolves; reads an embedded font's name,
@@ -50,4 +49,4 @@ unicode-segmentation = "1.13"
 
 [dev-dependencies]
 # Builds the stores used by the certificate tests.
-p12-keystore = "=0.3.1"
+p12-keystore = "=0.4.3"

@@ -38,14 +38,16 @@ defmodule PdfElixide.Document.Annotation do
 
     * `{:named, name}` — a named destination (unresolved name string).
     * `{:explicit, page, fit_type, params}` — the target page, a fit type
-      (`"XYZ"`, `"Fit"`, `"FitH"`, …), and its numeric parameters. `page` is a
+      (`"XYZ"`, `"Fit"`, `"FitH"`, …), and its numeric parameters in order. A
+      `nil` parameter leaves that part of the view unchanged. `page` is a
       zero-based index when the destination names its page by number, but the
       page object's number when it names the page by reference, as a link
       within the same document usually does.
   """
   @type destination ::
           {:named, String.t()}
-          | {:explicit, page :: non_neg_integer(), fit_type :: String.t(), params :: [float()]}
+          | {:explicit, page :: non_neg_integer(), fit_type :: String.t(),
+             params :: [float() | nil]}
 
   @typedoc """
   A link annotation's action.

@@ -72,10 +72,10 @@ defmodule PdfElixide.EditorCreateTest do
                "Привет, κόσμε"
     end
 
-    test "sets code in a font that shows ? outside Windows-1252" do
+    test "sets code outside Windows-1252" do
       text = "```\nкод\n```" |> Editor.from_markdown!() |> written() |> Document.text!()
 
-      assert text =~ "???"
+      assert text =~ "код"
     end
 
     test "survives an encrypted write" do
@@ -90,14 +90,10 @@ defmodule PdfElixide.EditorCreateTest do
       assert Document.text!(doc) =~ "Secret"
     end
 
-    test "refuses an incremental save" do
-      path = Path.join(System.tmp_dir!(), "create-#{System.unique_integer([:positive])}.pdf")
-      on_exit(fn -> File.rm(path) end)
+    test "an incremental save writes a complete document" do
+      bytes = "x" |> Editor.from_markdown!() |> Editor.to_binary!(incremental: true)
 
-      assert {:error, %Error{reason: :unsupported}} =
-               "x" |> Editor.from_markdown!() |> Editor.save(path, incremental: true)
-
-      refute File.exists?(path)
+      assert bytes |> Document.from_binary!() |> Document.text!() =~ "x"
     end
 
     test "accepts empty content as one blank page" do
@@ -145,16 +141,26 @@ defmodule PdfElixide.EditorCreateTest do
       assert text =~ "<b>not a tag</b>"
     end
 
-    test "sets every line at 12 points" do
-      chars = "Hello" |> Editor.from_plain_text!() |> written() |> Document.chars!(0)
+    test "wraps at the right margin, in the given size" do
+      lines = fn opts ->
+        String.duplicate("word ", 60)
+        |> Editor.from_plain_text!(opts)
+        |> written()
+        |> Document.text_lines!(0)
+      end
 
-      assert Enum.all?(chars, &(&1.font_size == 12.0))
+      assert Enum.all?(lines.([]), &(&1.bbox.x + &1.bbox.width <= 540.0))
+      assert length(lines.(margin_right: 300)) > length(lines.([]))
+      assert length(lines.(font_size: 20)) > length(lines.([]))
     end
 
-    test "writes :title and :author" do
-      editor = Editor.from_plain_text!("Body", title: "T", author: "A")
+    test "writes the document information" do
+      info = [title: "T", author: "A", subject: "S", keywords: "K"]
 
-      assert %{title: "T", author: "A"} = editor |> written() |> Document.metadata!()
+      for create <- [&Editor.from_plain_text!/2, &Editor.from_markdown!/2, &Editor.from_html!/2] do
+        assert %{title: "T", author: "A", subject: "S", keywords: "K"} =
+                 "Body" |> create.(info) |> written() |> Document.metadata!()
+      end
     end
 
     test "renders Windows-1252 characters beyond ASCII" do
@@ -163,19 +169,9 @@ defmodule PdfElixide.EditorCreateTest do
       assert text =~ "café — “quoted” €5"
     end
 
-    test "refuses a character outside Windows-1252, naming it" do
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.from_plain_text("ok\nПривет")
-
-      assert message =~ "'П' (U+041F)"
-      assert message =~ "from_markdown/2"
-    end
-
-    test "refuses a mathematical letter rather than setting its plain form" do
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.from_plain_text("𝑥 + 𝟗")
-
-      assert message =~ "U+1D465"
+    test "embeds a font for text outside Windows-1252" do
+      assert "Привет, κόσμε" |> Editor.from_plain_text!() |> written() |> Document.text!() =~
+               "Привет, κόσμε"
     end
 
     test "paginates when the bottom margin is reached" do
@@ -280,15 +276,15 @@ defmodule PdfElixide.EditorCreateTest do
     end
 
     test "embeds a CMYK JPEG unchanged" do
-      doc = Document.open!(Path.join(@fixtures, "image_jpeg_cmyk.pdf"))
-      on_exit(fn -> Document.close(doc) end)
-      # `to_binary/2` would re-encode a CMYK JPEG to RGB; `data/1` is the blob.
-      {:jpeg, source} = doc |> Document.images!(0) |> hd() |> Image.data!()
+      # Extraction decodes a CMYK JPEG, so the stored one is cut from the file.
+      pdf = File.read!(Path.join(@fixtures, "image_jpeg_cmyk.pdf"))
+      {start, 2} = :binary.match(pdf, <<0xFF, 0xD8>>)
+      {stop, 2} = pdf |> :binary.matches(<<0xFF, 0xD9>>) |> List.last()
+      source = binary_part(pdf, start, stop + 2 - start)
 
-      assert [%Image{color_space: :device_cmyk} = image] =
-               [source] |> Editor.from_images!() |> written() |> Document.images!(0)
+      bytes = [source] |> Editor.from_images!() |> Editor.to_binary!()
 
-      assert Image.data!(image) == {:jpeg, source}
+      assert :binary.match(bytes, source) != :nomatch
     end
 
     test "reports an image that cannot be decoded, naming its position" do
@@ -473,14 +469,14 @@ defmodule PdfElixide.EditorCreateTest do
       end
     end
 
-    test "a left margin as wide as the page raises" do
-      assert_raise ArgumentError, ~r/:margin_left.*no room/, fn ->
-        Editor.from_markdown("x", margin_left: 612)
+    test "side margins as wide as the page raise" do
+      assert_raise ArgumentError, ~r/margins left .* leave no room/, fn ->
+        Editor.from_markdown("x", margin_left: 306, margin_right: 306)
       end
     end
 
     test "a left margin that equals the page width as a 32-bit float raises" do
-      assert_raise ArgumentError, ~r/:margin_left.*no room/, fn ->
+      assert_raise ArgumentError, ~r/margins left .* leave no room/, fn ->
         Editor.from_plain_text("x", page_size: {612.00003, 792}, margin_left: 612.00002)
       end
     end

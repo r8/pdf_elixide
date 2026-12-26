@@ -2,7 +2,8 @@
 // locally and written through upstream's editor.
 
 use pdf_oxide::{
-    object::{Object, ObjectRef},
+    object::{encode_pdf_text_string, Object, ObjectRef},
+    optional_content::decode_pdf_text_string,
     writer::{AFRelationship, EmbeddedFile},
     PdfDocument,
 };
@@ -13,7 +14,6 @@ use crate::{
     binary::binary_term,
     error::{tagged_err, to_nif_err},
     resource::DocumentResource,
-    text_string::decode_pdf_text_string,
 };
 
 // PDF 2.0 associated-file relationships (ISO 32000-2 table 43).
@@ -85,51 +85,81 @@ pub fn embedded_file(
     file
 }
 
-// Reject populated name trees because the writer replaces rather than merges
-// them. `scrubbed` names the `/Names` entries a sanitization has already dropped
-// from the staged catalog the writer builds on: those cannot be lost twice, so
-// they do not count toward the refusal.
-pub fn ensure_no_name_tree(doc: &PdfDocument, scrubbed: &[&str]) -> NifResult<()> {
-    let catalog = doc.catalog().map_err(to_nif_err)?;
-    let Some(names) = catalog.as_dict().and_then(|dict| dict.get("Names")) else {
-        return Ok(());
-    };
+// The writer rebuilds the name tree from what it can read, dropping the other
+// files, and replaces by stored key, which need not match the name shown.
+pub fn ensure_name_is_attachable(doc: &PdfDocument, name: &str) -> NifResult<()> {
+    let key = encode_pdf_text_string(name);
+    let tree = file_specs(doc)?;
 
-    let mut keys: Vec<String> = match doc.resolve_object(names) {
-        Ok(resolved) => match resolved.as_dict() {
-            Some(dict) => dict
-                .keys()
-                .filter(|key| !scrubbed.contains(&key.as_str()))
-                .map(String::from)
-                .collect(),
-            None => return Ok(()),
-        },
-        // Unreadable is not the same as absent: a tree that cannot be inspected
-        // is one whose loss cannot be ruled out. `scrubbed` must not rescue this
-        // arm — a `/Names` that does not resolve is precisely the one upstream's
-        // sanitization leaves in place, so the staged catalog still carries it.
-        Err(_) => {
-            return Err(refusal("unreadable"));
-        }
-    };
-
-    if keys.is_empty() {
-        return Ok(());
+    if !tree.rebuildable {
+        return Err(tagged_err(
+            atoms::unsupported(),
+            "The document stores its list of attachments in a way that adding one would \
+             drop the others. Nothing has been attached.",
+        ));
     }
-    keys.sort_unstable();
 
-    Err(refusal(&keys.join(", ")))
+    let associated = associated_files(doc);
+
+    for spec in tree.specs {
+        let same_key = spec.key.as_deref() == Some(key.as_slice());
+
+        if spec.name == name && !same_key {
+            return Err(tagged_err(
+                atoms::unsupported(),
+                format!(
+                    "The attachment {name:?} is stored in a way that attaching a file \
+                     of the same name would not replace, leaving both in the document. \
+                     Attach it under another name."
+                ),
+            ));
+        }
+        if spec.name != name && same_key {
+            return Err(tagged_err(
+                atoms::unsupported(),
+                format!(
+                    "Attaching {name:?} would replace the attachment shown as {:?}. \
+                     Attach it under another name.",
+                    spec.name
+                ),
+            ));
+        }
+        if same_key && associated.contains(&spec.entry) {
+            return Err(still_associated_err(name));
+        }
+    }
+
+    Ok(())
 }
 
-fn refusal(entries: &str) -> rustler::Error {
+// The writer adds to the catalog's /AF without taking the replaced file out.
+pub fn still_associated_err(name: &str) -> rustler::Error {
     tagged_err(
         atoms::unsupported(),
         format!(
-            "Embedding a file rebuilds this document's /Names dictionary and would drop \
-             its existing entries ({entries}). Write the pages and data you want to a new \
-             document instead."
+            "The attachment {name:?} is associated with the document through its \
+             relationship, so attaching a file of the same name would leave the old one \
+             in the document. Attach it under another name."
         ),
     )
+}
+
+fn associated_files(doc: &PdfDocument) -> Vec<Object> {
+    doc.catalog()
+        .ok()
+        .as_ref()
+        .and_then(Object::as_dict)
+        .and_then(|catalog| catalog.get("AF"))
+        .and_then(|raw| doc.resolve_object(raw).ok())
+        .and_then(|files| files.as_array().cloned())
+        .unwrap_or_default()
+}
+
+// By the key the written name tree is sorted by.
+pub fn sorted_by_name(mut files: Vec<EmbeddedFileNif<'_>>) -> Vec<EmbeddedFileNif<'_>> {
+    files.sort_by_cached_key(|file| encode_pdf_text_string(&file.name));
+
+    files
 }
 
 // Refuse rather than silently truncate excessively deep trees.
@@ -172,6 +202,10 @@ fn refused_err(refused: Refused) -> rustler::Error {
 
 // One attachment's metadata, in the order upstream's own walk yields it.
 struct FileSpec {
+    // The name tree's own key, which may differ from `name`.
+    key: Option<Vec<u8>>,
+    // As the tree holds it, usually a reference.
+    entry: Object,
     name: String,
     description: Option<String>,
     mime_type: Option<String>,
@@ -184,7 +218,7 @@ struct FileSpec {
 
 #[derive(NifMap)]
 pub struct EmbeddedFileNif<'a> {
-    name: String,
+    pub name: String,
     data: Term<'a>,
     description: Option<String>,
     mime_type: Option<String>,
@@ -215,7 +249,14 @@ struct Walker<'a> {
     // repeated expansion.
     path: Vec<ObjectRef>,
     budget: usize,
+    // Cleared by a shape the writer skips when it rebuilds the tree.
+    rebuildable: bool,
     out: Vec<FileSpec>,
+}
+
+struct FileSpecs {
+    specs: Vec<FileSpec>,
+    rebuildable: bool,
 }
 
 impl Walker<'_> {
@@ -252,21 +293,30 @@ impl Walker<'_> {
             return Ok(());
         };
 
+        for key in ["Names", "Kids"] {
+            self.rebuildable &= !matches!(dict.get(key), Some(Object::Reference(_)));
+        }
+
         if let Some(names) = dict
             .get("Names")
             .and_then(|n| self.doc.resolve_object(n).ok())
         {
             if let Some(array) = names.as_array() {
-                for entry in array.iter().skip(1).step_by(2) {
+                for [key, entry] in array.as_chunks::<2>().0 {
                     // A filespec costs as much to read as an interior node, so
                     // the budget has to cover the leaves too.
                     self.budget = self.budget.checked_sub(1).ok_or(Refused::TooLarge)?;
+                    self.rebuildable &= matches!(key, Object::String(_));
 
                     let Ok(spec) = self.doc.resolve_object(entry) else {
                         continue;
                     };
                     if let Some(spec) = file_spec(self.doc, &spec) {
-                        self.out.push(spec);
+                        self.out.push(FileSpec {
+                            key: key.as_string().map(<[u8]>::to_vec),
+                            entry: entry.clone(),
+                            ..spec
+                        });
                     }
                 }
             }
@@ -316,6 +366,8 @@ fn file_spec(doc: &PdfDocument, spec: &Object) -> Option<FileSpec> {
     let params = params.as_ref().and_then(|p| p.as_dict());
 
     Some(FileSpec {
+        key: None,
+        entry: Object::Null,
         name,
         description: text(doc, dict.get("Desc")),
         mime_type,
@@ -351,10 +403,7 @@ pub fn pending_to_nif<'a>(env: Env<'a>, file: &EmbeddedFile) -> NifResult<Embedd
     })
 }
 
-pub fn read_embedded_files<'a>(
-    env: Env<'a>,
-    doc: &PdfDocument,
-) -> NifResult<Vec<EmbeddedFileNif<'a>>> {
+fn file_specs(doc: &PdfDocument) -> NifResult<FileSpecs> {
     let catalog = doc.catalog().map_err(to_nif_err)?;
     let root = catalog
         .as_dict()
@@ -371,13 +420,25 @@ pub fn read_embedded_files<'a>(
         doc,
         path: Vec::new(),
         budget: MAX_NAME_TREE_NODES,
+        rebuildable: true,
         out: Vec::new(),
     };
     if let Some(root) = root {
         // Enforce the bounds before calling the unbounded decoder walk.
         walker.node(&root, 0).map_err(refused_err)?;
     }
-    let specs = walker.out;
+
+    Ok(FileSpecs {
+        specs: walker.out,
+        rebuildable: walker.rebuildable,
+    })
+}
+
+pub fn read_embedded_files<'a>(
+    env: Env<'a>,
+    doc: &PdfDocument,
+) -> NifResult<Vec<EmbeddedFileNif<'a>>> {
+    let specs = file_specs(doc)?.specs;
 
     // Stream decoding is private upstream, so metadata and bytes need two walks.
     let decoded = doc.extract_embedded_files().map_err(to_nif_err)?;

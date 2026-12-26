@@ -90,7 +90,8 @@ fn classify(e: &PdfError) -> Atom {
         | PdfError::ParseWarning { .. }
         | PdfError::InvalidXref
         | PdfError::UnexpectedEof
-        | PdfError::InvalidObjectType { .. } => atoms::invalid_pdf(),
+        | PdfError::InvalidObjectType { .. }
+        | PdfError::ResourceUnreadable { .. } => atoms::invalid_pdf(),
         PdfError::UnsupportedVersion(_)
         | PdfError::Unsupported(_)
         | PdfError::UnsupportedFilter(_) => atoms::unsupported(),
@@ -108,6 +109,21 @@ fn classify(e: &PdfError) -> Atom {
         | PdfError::Barcode(_)
         | PdfError::OcrUnavailable { .. }
         | PdfError::Type4Runtime(_) => atoms::other(),
+    }
+}
+
+// An edit or a write the editor's state rules out, such as one a signature
+// forbids, is a refusal rather than a failure.
+pub fn edit_err(e: PdfError) -> rustler::Error {
+    match e {
+        PdfError::InvalidOperation(message) => tagged_err(
+            atoms::unsupported(),
+            message.replace(
+                "Call allow_invalidating_signatures(true)",
+                "Call PdfElixide.Editor.allow_invalidating_signatures/1",
+            ),
+        ),
+        other => to_nif_err(other),
     }
 }
 

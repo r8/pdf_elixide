@@ -1,26 +1,22 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    ops::{Deref, DerefMut, Range},
+    ops::{Deref, DerefMut},
     path::Path,
     sync::OnceLock,
 };
 
 use pdf_oxide::{
     compliance::PdfALevel,
-    editor::{form_fields::FormFieldValue, DocumentEditor, DocumentInfo, EditableDocument},
-    extractors::forms::FieldType,
+    editor::{form_fields::FormFieldValue, DocumentEditor, SaveOptions},
+    fonts::encoding::unicode_to_winansi,
     writer::EmbeddedFile,
-    PdfDocument,
 };
 use rustler::NifResult;
 
 use crate::{
-    form_tree::{self, Appearance, Resolved, Widget},
-    merge::{
-        declares_structure, on_import_stack, root_declares_resources, Incoming, MergeError,
-        PageAttrs,
-    },
-    metadata::{has_info_text, read_metadata, to_document_info, MetadataNif},
+    form_tree::{self, Resolved, Signing, Widget},
+    merge::MergeError,
+    metadata::{read_metadata, to_document_info, MetadataNif},
     pages::read_crop_box,
 };
 
@@ -32,38 +28,22 @@ pub(crate) struct OpenEditor {
     resolved_fields: OnceLock<Resolved>,
     // Visible pages in output order, including pending rotations and boxes.
     pages: Vec<PageEdits>,
-    // Re-supplied after full writes drain the editor's pending list.
+    // Upstream keeps its own list private.
     embedded: Vec<EmbeddedFile>,
     // Caller-visible `/Info` values once a setter has run; `None` answers from
     // the source.
     info: Option<MetadataNif>,
-    // Source pages carrying a queued region — the half of upstream's destructive
-    // page set nothing exposes. It only grows: a region cannot be withdrawn.
+    // Source pages carrying a queued region, which cannot be withdrawn.
     redaction_regions: HashSet<usize>,
-    // Pending erase overlays by source page; `clear_erase` removes entries.
-    erased_regions: HashSet<usize>,
-    // Set after a deletion so whole-document flattens re-mark surviving pages
-    // through the mapped per-page methods.
-    pages_deleted: bool,
-    // Set once a destructive redaction or sanitization has rewritten content,
-    // which an incremental save carries none of.
-    redacted: bool,
     // Set once a sanitization has scrubbed the catalog, which only a collecting
     // write completes.
     sanitized: bool,
-    // Set once a destructive pass has run; a second one is refused from here on.
-    applied: Option<AppliedPass>,
-    // Monotonic scan gates, not current marks: marks can be removed or their
-    // pages deleted. Each flag skips a quadratic scan of an untouched category.
-    redactions_marked: bool,
-    annotations_marked: bool,
-    forms_marked: bool,
+    // Set once a destructive pass has run, whether asked for or carried out by a
+    // write; a second one is refused from here on.
+    applied: bool,
     // Set once sanitization dropped the source's embedded-file name tree, which
     // the editor otherwise keeps listing from `source()`.
     embedded_scrubbed: bool,
-    // Set once sanitization dropped the source's JavaScript name tree. With
-    // `embedded_scrubbed`, the whole record of what the staged catalog lost.
-    javascript_scrubbed: bool,
     // Records staged XMP removal; the source catalog is unchanged until save.
     xmp_scrubbed: bool,
     // Set once a merge or conversion has replaced the editor with one built from
@@ -80,18 +60,25 @@ pub(crate) struct OpenEditor {
     // The replaced editor's flatten warnings, which upstream offers no way to
     // hand to its successor.
     carried_warnings: Vec<String>,
-    // Set when the source path is not valid UTF-8, which an incremental save
-    // cannot reopen.
-    source_path_lossy: bool,
-    // Upstream's flatten warnings from a snapshot that did not land, which
-    // upstream never clears and the next write reports again.
-    discarded_warnings: Vec<Range<usize>>,
-    // `None` records a set value that is not a single string.
-    field_texts: HashMap<String, Option<String>>,
+    // The last write's warnings, held over a snapshot that did not land and
+    // replaced them.
+    held_warnings: Option<Vec<String>>,
+    // Set once the caller has accepted losing the document's signatures.
+    signatures_may_go: bool,
+    // Text values set in this editor, by field name.
+    field_texts: BTreeMap<String, String>,
+    // Whether any field value has been set here, cleared ones included.
+    filled: bool,
+    // Set once a destructive pass failed with options of its own, which the
+    // retry on a write would replace with the defaults.
+    refused_pass: bool,
+    // The source never changes, so neither does the answer.
+    signing: OnceLock<Signing>,
+    // Set once a page has been marked for redaction, or a pass has run.
+    redacting: bool,
     form_flatten: FormFlatten,
-    // Stored values that could not be redrawn at mark time.
-    undrawn: BTreeMap<String, Undrawn>,
-    redrawn: usize,
+    // Fields whose stored text no single-byte font may show.
+    unshown: Option<BTreeSet<String>>,
     // Lazy because population loads every page's annotations.
     widget_titles: OnceLock<HashMap<String, usize>>,
 }
@@ -109,46 +96,8 @@ impl FormFlatten {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Undrawn {
-    Stale,
-    NonAscii,
-    SharedName,
-}
-
-impl Undrawn {
-    fn warning(self, name: &str) -> String {
-        match self {
-            Undrawn::Stale => format!(
-                "field '{name}' holds a value that flattening could not draw into its appearance"
-            ),
-            Undrawn::NonAscii => format!(
-                "field '{name}' holds non-ASCII text, which flattening does not draw as written"
-            ),
-            Undrawn::SharedName => format!(
-                "field '{name}' shares its name with another widget, so flattening may draw \
-                 its value there as well"
-            ),
-        }
-    }
-}
-
-// Table 228, bit 14. Redrawing a password field would print its value.
-const PASSWORD_FLAG: u32 = 1 << 13;
-
-// Each setter re-extracts every field; bound automatic redraws' quadratic work.
-const REDRAW_BUDGET: usize = 1_000_000;
-
-fn redraw_allowance(fields: usize, redrawn: usize) -> usize {
-    (REDRAW_BUDGET / fields.max(1)).saturating_sub(redrawn)
-}
-
-// Redrawing hidden widgets would expose values the form keeps off the page.
-fn in_flatten(widget: &Widget, current: &HashSet<usize>, flatten: &FormFlatten) -> bool {
-    !widget.hidden
-        && widget
-            .page
-            .is_some_and(|page| current.contains(&page) && flatten.covers(page))
+fn in_winansi(c: char) -> bool {
+    unicode_to_winansi(c as u32).is_some()
 }
 
 // What last replaced the editor with one built from bytes.
@@ -158,29 +107,12 @@ pub(crate) enum Rebuild {
     Conversion(PdfALevel),
 }
 
-// Upstream keeps every region and mark a pass applied, so what that pass covered
-// has to be recorded to tell it from what was queued or marked since.
-struct AppliedPass {
-    // Source pages marked when the pass ran.
-    marked: HashSet<usize>,
-    // Source pages given a region after it.
-    queued_since: HashSet<usize>,
-    // False until the pass finishes; after an error its committed pages are unknown.
-    completed: bool,
-}
-
 // A visible page's source identity and pending properties in output order.
 struct PageEdits {
     source: usize,
     rotation: Option<i32>,
     media_box: Option<[f32; 4]>,
     crop_box: Option<[f32; 4]>,
-}
-
-pub(crate) enum Marked {
-    Redactions,
-    Annotations,
-    Forms,
 }
 
 // A visible index the mirror does not hold. Carried as data so the atom is
@@ -222,52 +154,71 @@ impl OpenEditor {
             })
             .collect();
 
-        Self {
+        let mut opened = Self {
             editor,
             resolved_fields: OnceLock::new(),
             pages,
             embedded: Vec::new(),
             info: None,
             redaction_regions: HashSet::new(),
-            erased_regions: HashSet::new(),
-            pages_deleted: false,
-            redacted: false,
             sanitized: false,
-            applied: None,
-            redactions_marked: false,
-            annotations_marked: false,
-            forms_marked: false,
+            applied: false,
             embedded_scrubbed: false,
-            javascript_scrubbed: false,
             xmp_scrubbed: false,
             rebuilt: None,
             rebuild_unsaved: false,
             write_unpublished: false,
             pdf_a: None,
             carried_warnings: Vec::new(),
-            discarded_warnings: Vec::new(),
-            field_texts: HashMap::new(),
+            held_warnings: None,
+            signatures_may_go: false,
+            field_texts: BTreeMap::new(),
+            filled: false,
+            refused_pass: false,
+            signing: OnceLock::new(),
+            redacting: false,
             form_flatten: FormFlatten::default(),
-            undrawn: BTreeMap::new(),
-            redrawn: 0,
+            unshown: None,
             widget_titles: OnceLock::new(),
-            source_path_lossy: false,
-        }
-    }
+        };
+        opened.allow_signatures_to_go();
 
-    pub(crate) fn from_path(editor: DocumentEditor, path: &Path) -> Self {
-        Self {
-            source_path_lossy: path.to_str().is_none(),
-            ..Self::new(editor)
-        }
-    }
-
-    pub(crate) fn source_path_lossy(&self) -> bool {
-        self.source_path_lossy
+        opened
     }
 
     pub(crate) fn modified(&self) -> bool {
         self.editor.is_modified() || self.rebuild_unsaved || self.write_unpublished
+    }
+
+    fn allow_signatures_to_go(&mut self) {
+        self.signatures_may_go = true;
+        self.editor.allow_invalidating_signatures(true);
+        self.editor.allow_changes_certification_forbids(true);
+    }
+
+    pub(crate) fn signatures_may_go(&self) -> bool {
+        self.signatures_may_go
+    }
+
+    pub(crate) fn signing(&self) -> Signing {
+        *self
+            .signing
+            .get_or_init(|| form_tree::signing(self.editor.source()))
+    }
+
+    // The first of `names` a signature locks. Upstream checks each write alone,
+    // too late for a batch that must apply whole.
+    pub(crate) fn locked_field<'a>(
+        &self,
+        mut names: impl Iterator<Item = &'a str>,
+    ) -> Option<&'a str> {
+        if self.signatures_may_go {
+            return None;
+        }
+
+        let certification = self.editor.source().certification();
+
+        names.find(|name| certification.locks(name))
     }
 
     pub(crate) fn rebuilt(&self) -> Option<Rebuild> {
@@ -278,6 +229,131 @@ impl OpenEditor {
     pub(crate) fn record_full_write(&mut self) {
         self.rebuild_unsaved = false;
         self.write_unpublished = false;
+        self.held_warnings = None;
+    }
+
+    // Whether this editor's output is meant to lack something a redaction names.
+    pub(crate) fn redacts(&self) -> bool {
+        self.applied || self.awaits_redaction()
+    }
+
+    fn awaits_redaction(&self) -> bool {
+        (0..self.pages.len()).any(|index| self.page_awaits_redaction(index))
+    }
+
+    fn page_awaits_redaction(&self, index: usize) -> bool {
+        self.editor.is_page_marked_for_redaction(index)
+            || self
+                .pages
+                .get(index)
+                .is_some_and(|page| self.redaction_regions.contains(&page.source))
+    }
+
+    // Recorded before the write: an error can leave earlier pages rewritten.
+    fn record_implicit_pass(&mut self, mut written: impl Iterator<Item = usize>) {
+        if written.any(|index| self.page_awaits_redaction(index)) {
+            self.begin_redaction();
+        }
+    }
+
+    pub(crate) fn record_refused_pass(&mut self) {
+        self.refused_pass = true;
+    }
+
+    fn ensure_no_refused_pass(&self) -> pdf_oxide::error::Result<()> {
+        if self.refused_pass && self.awaits_redaction() {
+            return Err(pdf_oxide::Error::Unsupported(
+                "apply_redactions failed on this editor, and a write would redact with \
+                 the default options instead of the ones it was given. Nothing has been \
+                 written. Close the editor and reopen the source"
+                    .to_string(),
+            ));
+        }
+
+        Ok(())
+    }
+
+    fn prepare_write(&mut self, options: &SaveOptions) -> pdf_oxide::error::Result<()> {
+        self.ensure_no_refused_pass()?;
+
+        // Usage rights alone would still turn this into an update that keeps the
+        // scrubbed bytes; the caller has already cleared any real signature.
+        if self.sanitized && !options.incremental {
+            self.editor.allow_invalidating_signatures(true);
+        }
+
+        // Neither an update nor a write refused for its signatures redacts.
+        let rewrites = !options.incremental && (self.signatures_may_go || !self.signing().kept);
+        if rewrites {
+            self.record_implicit_pass(0..self.pages.len());
+        }
+
+        Ok(())
+    }
+
+    pub(crate) fn write(&mut self, options: SaveOptions) -> pdf_oxide::error::Result<Vec<u8>> {
+        self.prepare_write(&options)?;
+
+        if options.incremental || !self.leaves_orphans() {
+            return self.editor.save_to_bytes_with_options(options);
+        }
+
+        let modified = self.modified();
+        let bytes = self
+            .editor
+            .save_to_bytes_with_options(SaveOptions::full_rewrite())?;
+
+        self.without_orphans(bytes, options, self.signatures_may_go)
+            .inspect_err(|_| {
+                if modified {
+                    self.write_unpublished = true;
+                }
+            })
+    }
+
+    pub(crate) fn write_file(
+        &mut self,
+        path: &Path,
+        options: SaveOptions,
+    ) -> pdf_oxide::error::Result<()> {
+        self.prepare_write(&options)?;
+
+        if options.incremental || !self.leaves_orphans() {
+            return self.editor.save_with_options(path, options);
+        }
+
+        std::fs::write(path, self.write(options)?)?;
+
+        Ok(())
+    }
+
+    // A filled field gets an appearance on the write that redacts its widget
+    // away, leaving the value in an object nothing refers to. A page-less
+    // document reopens by scanning, which would find its deleted pages.
+    fn leaves_orphans(&self) -> bool {
+        self.filled && self.redacting && !self.pages.is_empty()
+    }
+
+    // A second write drops the orphaned objects. It must collect garbage whatever
+    // the caller asked, and may drop signatures only if the first write could.
+    fn without_orphans(
+        &self,
+        bytes: Vec<u8>,
+        options: SaveOptions,
+        signatures_may_go: bool,
+    ) -> pdf_oxide::error::Result<Vec<u8>> {
+        if !self.leaves_orphans() {
+            return Ok(bytes);
+        }
+
+        let mut written = DocumentEditor::from_bytes(bytes)?;
+        written.allow_invalidating_signatures(signatures_may_go);
+        written.allow_changes_certification_forbids(signatures_may_go);
+
+        written.save_to_bytes_with_options(SaveOptions {
+            garbage_collect: true,
+            ..options
+        })
     }
 
     pub(crate) fn record_unpublished_write(&mut self) {
@@ -286,17 +362,16 @@ impl OpenEditor {
 
     pub(crate) fn all_flatten_warnings(&self) -> Vec<String> {
         let mut warnings = self.carried_warnings.clone();
-        warnings.extend(
-            self.editor
-                .flatten_warnings()
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| !self.discarded_warnings.iter().any(|r| r.contains(index)))
-                .map(|(_, warning)| warning.clone()),
-        );
+        warnings.extend_from_slice(self.write_warnings());
         warnings.extend(self.text_warnings());
 
         warnings
+    }
+
+    fn write_warnings(&self) -> &[String] {
+        self.held_warnings
+            .as_deref()
+            .unwrap_or_else(|| self.editor.flatten_warnings())
     }
 
     pub(crate) fn set_field_value(
@@ -305,18 +380,28 @@ impl OpenEditor {
         value: FormFieldValue,
     ) -> pdf_oxide::error::Result<()> {
         let text = match &value {
-            FormFieldValue::Text(text) | FormFieldValue::Choice(text) => Some(text.clone()),
+            FormFieldValue::Text(text) | FormFieldValue::Choice(text) if !text.is_empty() => {
+                Some(text.clone())
+            }
             _ => None,
         };
 
         self.editor.set_form_field_value(name, value)?;
-        self.field_texts.insert(name.to_string(), text);
+        self.filled = true;
+
+        if let Some(unshown) = &mut self.unshown {
+            unshown.remove(name);
+        }
+        match text {
+            Some(text) => self.field_texts.insert(name.to_string(), text),
+            None => self.field_texts.remove(name),
+        };
 
         Ok(())
     }
 
-    // Re-setting a stored value enables upstream's generator for blank appearances.
-    pub(crate) fn flatten_form_text(&mut self, source_page: Option<usize>) {
+    // `source_page` is `None` for the whole document.
+    pub(crate) fn mark_form_flatten(&mut self, source_page: Option<usize>) {
         match source_page {
             Some(page) => {
                 self.form_flatten.pages.insert(page);
@@ -324,116 +409,27 @@ impl OpenEditor {
             None => self.form_flatten.all = true,
         }
 
-        // An unreadable tree is left to the write; walking it here is not safe.
-        if self.resolved_fields().is_err() {
+        // Reading fields walks the tree, which only a resolved one bounds.
+        if self.unshown.is_some() || self.resolved_fields().is_err() {
             return;
         }
 
-        let current: HashSet<usize> = self.pages.iter().map(|page| page.source).collect();
-        let Self {
-            editor,
-            resolved_fields,
-            field_texts,
-            form_flatten,
-            undrawn,
-            redrawn,
-            widget_titles,
-            ..
-        } = self;
-        let Some(resolved) = resolved_fields.get() else {
+        let Ok(fields) = self.editor.get_form_fields() else {
             return;
         };
-        let Ok(fields) = editor.get_form_fields() else {
-            return;
-        };
-        let allowed = redraw_allowance(fields.len(), *redrawn);
 
-        let mut seen = HashSet::new();
-        let mut redraw = Vec::new();
-
-        for field in fields {
-            let name = field.name();
-
-            if !seen.insert(name.to_string())
-                || field_texts.contains_key(name)
-                || !resolved.is_writable(name)
-            {
-                continue;
-            }
-
-            let value = field.value();
-            let (FormFieldValue::Text(text) | FormFieldValue::Choice(text)) = &value else {
-                continue;
-            };
-            let attrs = resolved.attrs(name);
-            let field_type = attrs.as_ref().and_then(|attrs| attrs.field_type.as_ref());
-
-            if text.is_empty() || !matches!(field_type, Some(FieldType::Text | FieldType::Choice)) {
-                continue;
-            }
-
-            let widgets: Vec<&Widget> = resolved
-                .widgets(name)
+        self.unshown = Some(
+            fields
                 .iter()
-                .filter(|widget| in_flatten(widget, &current, form_flatten))
-                .collect();
-            let appearances: Vec<Appearance> = widgets
-                .iter()
-                .map(|widget| {
-                    widget.obj_ref.map_or(Appearance::Other, |obj_ref| {
-                        form_tree::appearance(editor.source(), obj_ref)
-                    })
+                .filter(|field| match field.value() {
+                    FormFieldValue::Text(text) | FormFieldValue::Choice(text) => {
+                        text.chars().any(|c| !c.is_control() && !in_winansi(c))
+                    }
+                    _ => false,
                 })
-                .collect();
-
-            let password = attrs
-                .and_then(|attrs| attrs.flags)
-                .is_some_and(|flags| flags & PASSWORD_FLAG != 0);
-            let redrawable = text.is_ascii()
-                && !password
-                && widgets.iter().all(|widget| widget.redraws_for(name))
-                && !resolved.shares_leaf(name);
-
-            if appearances.contains(&Appearance::Blank) {
-                // Every widget the value would land on has to be this field's.
-                let unshared = redrawable && {
-                    let titles =
-                        widget_titles.get_or_init(|| form_tree::widget_titles(editor.source()));
-
-                    form_tree::claimed_by(titles, name) == widgets.len()
-                };
-
-                if unshared && redraw.len() < allowed {
-                    redraw.push((name.to_string(), value));
-                } else {
-                    undrawn.insert(name.to_string(), Undrawn::Stale);
-                }
-            } else if appearances.contains(&Appearance::Missing) && !text.is_ascii() {
-                undrawn.insert(name.to_string(), Undrawn::NonAscii);
-            }
-        }
-
-        for (name, value) in redraw {
-            let text = match &value {
-                FormFieldValue::Text(text) | FormFieldValue::Choice(text) => text.clone(),
-                _ => continue,
-            };
-
-            if editor.set_form_field_value(&name, value).is_ok() {
-                *redrawn += 1;
-                field_texts.insert(name, Some(text));
-            } else {
-                undrawn.insert(name, Undrawn::Stale);
-            }
-        }
-    }
-
-    fn claims_others(&self, name: &str, own: &[&Widget]) -> bool {
-        let titles = self
-            .widget_titles
-            .get_or_init(|| form_tree::widget_titles(self.editor.source()));
-
-        form_tree::claimed_by(titles, name) != own.len()
+                .map(|field| field.name().to_string())
+                .collect(),
+        );
     }
 
     // Derived on each read, so a value set after its page was marked counts.
@@ -443,95 +439,87 @@ impl OpenEditor {
         };
 
         let current: HashSet<usize> = self.pages.iter().map(|page| page.source).collect();
-        let names: BTreeSet<&String> = self.field_texts.keys().chain(self.undrawn.keys()).collect();
+        let flattened = |name: &str| -> Vec<&Widget> {
+            resolved
+                .widgets(name)
+                .iter()
+                .filter(|widget| {
+                    !widget.hidden
+                        && widget.page.is_some_and(|page| {
+                            current.contains(&page) && self.form_flatten.covers(page)
+                        })
+                })
+                .collect()
+        };
 
-        names
-            .into_iter()
-            .filter_map(|name| {
-                let widgets: Vec<&Widget> = resolved
-                    .widgets(name)
-                    .iter()
-                    .filter(|widget| in_flatten(widget, &current, &self.form_flatten))
-                    .collect();
+        // A flatten draws a value set here on every widget titled with the
+        // field's name or its last segment, and on no other.
+        let set = self.field_texts.keys().filter_map(|name| {
+            let widgets = flattened(name);
 
-                if widgets.is_empty() {
-                    return None;
-                }
+            if widgets.is_empty() {
+                None
+            } else if !widgets.iter().all(|widget| widget.titled(name)) {
+                Some(format!(
+                    "field '{name}' holds a value that flattening could not draw into its \
+                     appearance"
+                ))
+            } else if self.claims_others(name, resolved.widgets(name).len()) {
+                Some(format!(
+                    "field '{name}' shares its name with another widget, so flattening may draw \
+                     its value there as well"
+                ))
+            } else {
+                None
+            }
+        });
+        let stored = self
+            .unshown
+            .iter()
+            .flatten()
+            .filter(|name| !self.field_texts.contains_key(*name))
+            .filter(|name| flattened(name).iter().any(|widget| !widget.appears))
+            .map(|name| {
+                format!(
+                    "field '{name}' holds characters outside Windows-1252, which flattening may \
+                     not draw as written"
+                )
+            });
 
-                let undrawn = match self.field_texts.get(name) {
-                    Some(Some(text)) if !text.is_empty() => {
-                        if !widgets.iter().all(|widget| widget.redraws_for(name)) {
-                            Some(Undrawn::Stale)
-                        } else if resolved.shares_leaf(name) || self.claims_others(name, &widgets) {
-                            Some(Undrawn::SharedName)
-                        } else if !text.is_ascii() {
-                            Some(Undrawn::NonAscii)
-                        } else {
-                            None
-                        }
-                    }
-                    Some(_) => None,
-                    None => self.undrawn.get(name).copied(),
-                };
+        set.chain(stored).collect()
+    }
 
-                undrawn.map(|undrawn| undrawn.warning(name))
-            })
-            .collect()
+    fn claims_others(&self, name: &str, own: usize) -> bool {
+        let titles = self
+            .widget_titles
+            .get_or_init(|| form_tree::widget_titles(self.editor.source()));
+
+        form_tree::claimed_by(titles, name) > own
     }
 
     // Normalize imported pages through a snapshot so later page operations treat
     // them as ordinary pages.
-    pub(crate) fn merge(&mut self, incoming: &Incoming) -> Result<usize, MergeError> {
-        if incoming.pages.is_empty() {
-            return Ok(0);
-        }
-
+    pub(crate) fn merge(&mut self, incoming: &[u8]) -> Result<(), MergeError> {
         // A page-less snapshot reopens by scanning, which finds deleted pages.
         let count = self.pages.len();
         if count == 0 {
             return Err(MergeError::NoPages);
         }
+        self.check_span(0, count - 1)?;
 
-        let every_page: Vec<usize> = (0..count).collect();
-        self.check_selection(&every_page)?;
-        // Decide before the snapshot, whose pending flattens append warnings.
-        let takes_resources = incoming.pages.iter().position(|page| !page.owns_resources);
-        if let Some(page) = takes_resources {
-            if root_declares_resources(self.editor.source()) {
-                return Err(MergeError::TakesDestinationResources { page });
-            }
-        }
-        if let Some(page) = incoming.tagged_page {
-            if declares_structure(self.editor.source()) {
-                return Err(MergeError::CollidesWithStructure { page });
-            }
-        }
-        let written = self.editor.flatten_warnings().len();
-        let (added, fresh) = match self.merge_snapshot(incoming, &every_page, takes_resources) {
-            Ok(merged) => merged,
-            Err(e) => {
-                self.discard_warnings_since(written);
+        self.rebuild(Rebuild::Merge, |mut scratch| {
+            scratch.allow_invalidating_signatures(true);
+            scratch.allow_changes_certification_forbids(true);
+            let expected = count + scratch.merge_from_bytes(incoming)?;
+            let fresh = DocumentEditor::from_bytes(scratch.save_to_bytes()?)?;
 
-                return Err(e);
+            let got = fresh.current_page_count();
+            if got != expected {
+                return Err(MergeError::Miscount { expected, got });
             }
-        };
 
-        let fixes = inheritance_fixes(fresh.source(), count, &incoming.pages);
-        self.replace(fresh, Rebuild::Merge);
-
-        for (index, fix) in fixes {
-            if let Some(rotation) = fix.rotation {
-                self.write_rotation(index, rotation)?;
-            }
-            if let Some(media_box) = fix.media_box {
-                self.write_media_box(index, media_box)?;
-            }
-            if let Some(crop_box) = fix.crop_box {
-                self.write_crop_box(index, crop_box)?;
-            }
-        }
-
-        Ok(added)
+            Ok(((), fresh))
+        })
     }
 
     // Apply `transform` to a full-write snapshot and replace only on success.
@@ -541,12 +529,17 @@ impl OpenEditor {
         cause: Rebuild,
         transform: impl FnOnce(DocumentEditor) -> Result<(T, DocumentEditor), E>,
     ) -> Result<T, E> {
+        self.ensure_no_refused_pass()?;
+
         let every_page: Vec<usize> = (0..self.pages.len()).collect();
-        let written = self.editor.flatten_warnings().len();
+        let written = self.write_warnings().to_vec();
+        self.record_implicit_pass(0..self.pages.len());
 
         let built = self
-            .snapshot(&every_page)
-            .and_then(|(snapshot, info)| scratch_editor(snapshot, &self.embedded, info))
+            .editor
+            .extract_pages_to_bytes(&every_page)
+            .and_then(|bytes| self.without_orphans(bytes, SaveOptions::full_rewrite(), true))
+            .and_then(DocumentEditor::from_bytes)
             .map_err(E::from)
             .and_then(transform);
 
@@ -557,7 +550,7 @@ impl OpenEditor {
                 Ok(value)
             }
             Err(e) => {
-                self.discard_warnings_since(written);
+                self.held_warnings = Some(written);
 
                 Err(e)
             }
@@ -577,64 +570,6 @@ impl OpenEditor {
             carried_warnings,
             ..Self::new(fresh)
         };
-    }
-
-    fn discard_warnings_since(&mut self, written: usize) {
-        let now = self.editor.flatten_warnings().len();
-        if now > written {
-            self.discarded_warnings.push(written..now);
-        }
-    }
-
-    // Avoid `extract_pages`, whose resupply would make a failed rebuild modified.
-    // The attachments and `/Info` the snapshot drops go onto the scratch editor.
-    fn snapshot(
-        &mut self,
-        every_page: &[usize],
-    ) -> pdf_oxide::error::Result<(Vec<u8>, Option<DocumentInfo>)> {
-        self.editor.clear_embedded_files();
-        let snapshot = self.editor.extract_pages_to_bytes(every_page)?;
-
-        let info = self.seeded_info();
-        let info = has_info_text(&info).then(|| to_document_info(&info));
-
-        Ok((snapshot, info))
-    }
-
-    // Every failure after the snapshot returns through here, so `merge` discards
-    // its warnings in one place.
-    fn merge_snapshot(
-        &mut self,
-        incoming: &Incoming,
-        every_page: &[usize],
-        takes_resources: Option<usize>,
-    ) -> Result<(usize, DocumentEditor), MergeError> {
-        let (snapshot, info) = self.snapshot(every_page)?;
-        let embedded = &self.embedded;
-        let (added, fresh) = on_import_stack(|| {
-            let mut scratch = scratch_editor(snapshot, embedded, info)?;
-            let added = scratch.merge_from_bytes(&incoming.bytes)?;
-            let fresh = DocumentEditor::from_bytes(scratch.save_to_bytes()?)?;
-
-            Ok((added, fresh))
-        })?;
-
-        let count = every_page.len();
-        let expected = count + incoming.pages.len();
-        let got = fresh.current_page_count();
-        if added != incoming.pages.len() || got != expected {
-            return Err(MergeError::Miscount { expected, got });
-        }
-
-        // Checked again on the written root: it, not the source's, is what a merged
-        // page inherits from.
-        if let Some(page) = takes_resources {
-            if root_declares_resources(fresh.source()) {
-                return Err(MergeError::TakesDestinationResources { page });
-            }
-        }
-
-        Ok((added, fresh))
     }
 
     // Failed builds are not cached, so malformed trees fail consistently. The
@@ -722,7 +657,6 @@ impl OpenEditor {
 
     pub(crate) fn delete_page(&mut self, page_index: usize) -> pdf_oxide::error::Result<()> {
         self.editor.remove_page(page_index)?;
-        self.pages_deleted = true;
         self.pages.remove(page_index);
 
         Ok(())
@@ -793,12 +727,6 @@ impl OpenEditor {
         self.check_selection(pages)?;
         self.editor.select_pages(pages)?;
 
-        // Dropping a page leaves the same gap between output and source
-        // indices a deletion does, which whole-document marks must re-map.
-        if pages.len() < self.pages.len() {
-            self.pages_deleted = true;
-        }
-
         let mut entries: Vec<Option<PageEdits>> = std::mem::take(&mut self.pages)
             .into_iter()
             .map(Some)
@@ -811,19 +739,15 @@ impl OpenEditor {
         Ok(())
     }
 
-    // Re-supply state that a full write drains or omits before every extraction.
     // Callers validate first, with `check_selection` or `check_span`, so a bad
     // selection is reported before the rewrite refusals they check in between; a
     // repeated index would reach upstream, which writes the page twice.
     pub(crate) fn extract_pages(&mut self, pages: &[usize]) -> Result<Vec<u8>, PageError> {
-        self.resupply_embedded()?;
-        self.resupply_info()?;
+        self.ensure_no_refused_pass()?;
+        self.record_implicit_pass(pages.iter().copied());
+        let bytes = self.editor.extract_pages_to_bytes(pages)?;
 
-        Ok(self.editor.extract_pages_to_bytes(pages)?)
-    }
-
-    pub(crate) fn pages_deleted(&self) -> bool {
-        self.pages_deleted
+        Ok(self.without_orphans(bytes, SaveOptions::full_rewrite(), true)?)
     }
 
     // `source()` is the pre-edit document, so an unchanged rotation must be
@@ -902,45 +826,21 @@ impl OpenEditor {
         )
     }
 
-    // Every marking NIF must enable its category's scan.
-    pub(crate) fn mark(&mut self, what: Marked) {
-        let flag = match what {
-            Marked::Redactions => &mut self.redactions_marked,
-            Marked::Annotations => &mut self.annotations_marked,
-            Marked::Forms => &mut self.forms_marked,
-        };
-
-        *flag = true;
-    }
-
-    pub(crate) fn erase(
+    // `page_index` is `None` for every page.
+    pub(crate) fn mark_redactions(
         &mut self,
-        page_index: usize,
-        corners: &[[f32; 4]],
+        page_index: Option<usize>,
     ) -> pdf_oxide::error::Result<()> {
-        self.editor.erase_regions(page_index, corners)?;
-
-        // Mirror successful calls by source page, including empty slices:
-        // upstream records those too. The mirror must match the visible pages.
-        debug_assert_eq!(self.pages.len(), self.editor.current_page_count());
-        if let Some(page) = self.pages.get(page_index) {
-            self.erased_regions.insert(page.source);
+        match page_index {
+            Some(page_index) => self.editor.apply_page_redactions(page_index)?,
+            None => self.editor.apply_all_redactions()?,
         }
+        self.redacting = true;
 
         Ok(())
     }
 
-    pub(crate) fn clear_erase(&mut self, page_index: usize) {
-        self.editor.clear_erase_regions(page_index);
-
-        if let Some(page) = self.pages.get(page_index) {
-            self.erased_regions.remove(&page.source);
-        }
-    }
-
-    // Upstream keys the region by the source page and marks that page too;
-    // only the mark can be taken back, so the region is the half `apply` cannot
-    // rediscover.
+    // Marked as well as added: an added region alone is only painted over.
     pub(crate) fn queue_redaction(
         &mut self,
         page_index: usize,
@@ -948,104 +848,42 @@ impl OpenEditor {
         fill: Option<[f32; 3]>,
     ) -> pdf_oxide::error::Result<()> {
         self.editor.add_redaction(page_index, corners, fill)?;
+        self.mark_redactions(Some(page_index))?;
 
         if let Some(page) = self.pages.get(page_index) {
             self.redaction_regions.insert(page.source);
-            if let Some(pass) = &mut self.applied {
-                pass.queued_since.insert(page.source);
-            }
         }
-        self.mark(Marked::Redactions);
 
         Ok(())
     }
 
-    pub(crate) fn queued_redactions(&self) -> &HashSet<usize> {
-        &self.redaction_regions
-    }
-
-    // Visible pages carrying a queued region or a redaction mark no pass has
-    // applied, as `(output, source, queued)`. The mark sweep is gated by
-    // `redactions_marked`.
-    pub(crate) fn pages_pending_redaction(&self) -> Vec<(usize, usize, bool)> {
+    pub(crate) fn has_queued_redaction(&self, page_index: usize) -> bool {
         self.pages
-            .iter()
-            .enumerate()
-            .filter_map(|(output, page)| {
-                let queued = match &self.applied {
-                    None => self.redaction_regions.contains(&page.source),
-                    Some(pass) => pass.queued_since.contains(&page.source),
-                };
-                let marked = self.redactions_marked
-                    && self.editor.is_page_marked_for_redaction(output)
-                    && self
-                        .applied
-                        .as_ref()
-                        .is_none_or(|pass| !pass.marked.contains(&page.source));
-
-                (queued || marked).then_some((output, page.source, queued))
-            })
-            .collect()
+            .get(page_index)
+            .is_some_and(|page| self.redaction_regions.contains(&page.source))
     }
 
     pub(crate) fn applied_redactions(&self) -> bool {
-        self.applied.is_some()
+        self.applied
     }
 
-    // Arm before applying: an error can leave pages rewritten.
-    pub(crate) fn arm_redaction(&mut self) {
-        let marked = self
-            .pages
-            .iter()
-            .enumerate()
-            .filter(|&(output, _)| {
-                self.redactions_marked && self.editor.is_page_marked_for_redaction(output)
-            })
-            .map(|(_, page)| page.source)
-            .collect();
-
-        self.redacted = true;
-        self.applied = Some(AppliedPass {
-            marked,
-            queued_since: HashSet::new(),
-            completed: false,
-        });
-    }
-
-    pub(crate) fn complete_redaction(&mut self) {
-        if let Some(pass) = &mut self.applied {
-            pass.completed = true;
-        }
-    }
-
-    pub(crate) fn failed_redaction(&self) -> bool {
-        self.applied.as_ref().is_some_and(|pass| !pass.completed)
-    }
-
-    pub(crate) fn redacted(&self) -> bool {
-        self.redacted
+    // Recorded before applying: an error can leave earlier pages rewritten.
+    pub(crate) fn begin_redaction(&mut self) {
+        self.redacting = true;
+        self.applied = true;
     }
 
     pub(crate) fn sanitized(&self) -> bool {
         self.sanitized
     }
 
-    // Mirror every successful scrub so reads and later resupply match staged output.
-    pub(crate) fn record_sanitize(
-        &mut self,
-        scrub_metadata: bool,
-        remove_javascript: bool,
-        remove_embedded_files: bool,
-    ) {
-        self.redacted = true;
+    // Mirror every successful scrub so reads match staged output.
+    pub(crate) fn record_sanitize(&mut self, scrub_metadata: bool, remove_embedded_files: bool) {
         self.sanitized = true;
 
         if scrub_metadata {
             self.info = Some(MetadataNif::scrubbed());
             self.xmp_scrubbed = true;
-        }
-        if remove_javascript {
-            self.javascript_scrubbed = true;
         }
         if remove_embedded_files {
             self.editor.clear_embedded_files();
@@ -1054,25 +892,8 @@ impl OpenEditor {
         }
     }
 
-    // The entries a sanitization dropped from the catalog the writer builds on.
-    pub(crate) fn scrubbed_name_tree_entries(&self) -> Vec<&'static str> {
-        let mut entries = Vec::new();
-        if self.embedded_scrubbed {
-            entries.push("EmbeddedFiles");
-        }
-        if self.javascript_scrubbed {
-            entries.push("JavaScript");
-        }
-
-        entries
-    }
-
     pub(crate) fn embedded_scrubbed(&self) -> bool {
         self.embedded_scrubbed
-    }
-
-    pub(crate) fn xmp_scrubbed(&self) -> bool {
-        self.xmp_scrubbed
     }
 
     pub(crate) fn pdf_a(&self) -> Option<PdfALevel> {
@@ -1092,36 +913,6 @@ impl OpenEditor {
         Ok(())
     }
 
-    // Full writes drain pending attachments, so restore them before repeats.
-    pub(crate) fn resupply_embedded(&mut self) -> pdf_oxide::error::Result<()> {
-        if self.editor.pending_embedded_files().len() == self.embedded.len() {
-            return Ok(());
-        }
-
-        self.editor.clear_embedded_files();
-        for file in &self.embedded {
-            self.editor.embed_file_with_options(file.clone())?;
-        }
-
-        Ok(())
-    }
-
-    // Supply the source's values when no setter has populated the mirror. A
-    // scrub leaves it `Some(scrubbed)`, which stops the resupply: re-reading the
-    // source would write the very `/Info` the caller just had removed.
-    pub(crate) fn resupply_info(&mut self) -> pdf_oxide::error::Result<()> {
-        if self.info.is_some() {
-            return Ok(());
-        }
-
-        let info = read_metadata(self.editor.source());
-        if has_info_text(&info) {
-            self.editor.set_info(to_document_info(&info))?;
-        }
-
-        Ok(())
-    }
-
     pub(crate) fn info(&self) -> Option<&MetadataNif> {
         self.info.as_ref()
     }
@@ -1135,139 +926,12 @@ impl OpenEditor {
     // Upstream first, as for `attach_file`. Always the whole struct, so clearing
     // the last field replaces the earlier dictionary rather than keeping it.
     pub(crate) fn write_info(&mut self, info: MetadataNif) -> pdf_oxide::error::Result<()> {
-        self.editor.set_info(to_document_info(&info))?;
+        let base = self.editor.get_info()?;
+        self.editor.set_info(to_document_info(&info, base))?;
         self.info = Some(info);
 
         Ok(())
     }
-
-    // The categories of pending edit the incremental writer silently omits, in
-    // the order the editing guide lists them.
-    pub(crate) fn dropped_by_an_incremental_save(&self) -> Vec<&'static str> {
-        let mut dropped = Vec::new();
-        let sources = self.source_pages();
-
-        // Deleting the last page leaves survivors' source and output indices equal.
-        if self.pages_deleted {
-            dropped.push("page deletions");
-        }
-
-        // Deletions preserve source order; an undone move restores it.
-        if !sources.is_sorted() {
-            dropped.push("page moves");
-        }
-        if self.pages.iter().any(|page| page.rotation.is_some()) {
-            dropped.push("page rotations");
-        }
-        if self.pages.iter().any(|page| page.media_box.is_some()) {
-            dropped.push("page media boxes");
-        }
-        if self.pages.iter().any(|page| page.crop_box.is_some()) {
-            dropped.push("page crop boxes");
-        }
-
-        // Region mirrors use source indices; ignore regions on deleted pages.
-        if pending_on_a_visible_page(&sources, &self.erased_regions) {
-            dropped.push("erased regions");
-        }
-        if pending_on_a_visible_page(&sources, &self.redaction_regions) {
-            dropped.push("queued redaction regions");
-        }
-
-        // Each sweep is gated by its `*_marked` flag.
-        let any_page = |gate: bool, ask: fn(&DocumentEditor, usize) -> bool| {
-            gate && (0..sources.len()).any(|page| ask(&self.editor, page))
-        };
-
-        if any_page(
-            self.redactions_marked,
-            DocumentEditor::is_page_marked_for_redaction,
-        ) {
-            dropped.push("redaction marks");
-        }
-
-        if any_page(
-            self.annotations_marked,
-            DocumentEditor::is_page_marked_for_flatten,
-        ) {
-            dropped.push("annotation flatten marks");
-        }
-
-        // Check this first to avoid a sweep and catch flattening a page-less editor.
-        if self.editor.will_remove_acroform()
-            || any_page(
-                self.forms_marked,
-                DocumentEditor::is_page_marked_for_form_flatten,
-            )
-        {
-            dropped.push("form flatten marks");
-        }
-
-        if !self.embedded.is_empty() {
-            dropped.push("attachments");
-        }
-
-        dropped
-    }
-}
-
-// Materialize inherited attributes that the destination would change.
-struct PageFix {
-    rotation: Option<i32>,
-    media_box: Option<[f32; 4]>,
-    crop_box: Option<[f32; 4]>,
-}
-
-fn scratch_editor(
-    snapshot: Vec<u8>,
-    embedded: &[EmbeddedFile],
-    info: Option<DocumentInfo>,
-) -> pdf_oxide::error::Result<DocumentEditor> {
-    let mut scratch = DocumentEditor::from_bytes(snapshot)?;
-    for file in embedded {
-        scratch.embed_file_with_options(file.clone())?;
-    }
-    if let Some(info) = info {
-        scratch.set_info(info)?;
-    }
-
-    Ok(scratch)
-}
-
-// Use the media box to cancel a crop box newly inherited from the destination.
-fn inheritance_fixes(
-    merged: &PdfDocument,
-    first: usize,
-    wanted: &[PageAttrs],
-) -> Vec<(usize, PageFix)> {
-    let mut fixes = Vec::new();
-
-    for (offset, want) in wanted.iter().enumerate() {
-        let index = first + offset;
-        let rotation = merged.get_page_rotation(index).ok();
-        let media_box = merged
-            .get_page_media_box(index)
-            .ok()
-            .map(|(llx, lly, urx, ury)| [llx, lly, urx, ury]);
-        let crop_box = read_crop_box(merged, index).ok();
-
-        let fix = PageFix {
-            rotation: (rotation != Some(want.rotation)).then_some(want.rotation),
-            media_box: (media_box != Some(want.media_box)).then_some(want.media_box),
-            crop_box: (crop_box != Some(want.crop_box))
-                .then_some(want.crop_box.unwrap_or(want.media_box)),
-        };
-
-        if fix.rotation.is_some() || fix.media_box.is_some() || fix.crop_box.is_some() {
-            fixes.push((index, fix));
-        }
-    }
-
-    fixes
-}
-
-fn pending_on_a_visible_page(sources: &[usize], pending: &HashSet<usize>) -> bool {
-    !pending.is_empty() && sources.iter().any(|source| pending.contains(source))
 }
 
 impl Deref for OpenEditor {
@@ -1301,24 +965,6 @@ mod tests {
     }
 
     #[test]
-    fn the_redraw_allowance_shrinks_with_the_form_and_with_use() {
-        assert_eq!(redraw_allowance(36, 0), REDRAW_BUDGET / 36);
-        assert_eq!(redraw_allowance(1_000, 0), 1_000);
-        assert_eq!(redraw_allowance(20_000, 0), 50);
-        assert_eq!(redraw_allowance(20_000, 30), 20);
-        assert_eq!(redraw_allowance(20_000, 80), 0);
-        assert_eq!(redraw_allowance(0, 0), REDRAW_BUDGET);
-    }
-
-    #[test]
-    fn a_fresh_editor_has_nothing_an_incremental_save_drops() {
-        let editor = open("sample.pdf");
-
-        assert_eq!(editor.visible_page_count(), 3);
-        assert!(editor.dropped_by_an_incremental_save().is_empty());
-    }
-
-    #[test]
     fn a_visible_index_past_the_mirror_is_out_of_range() {
         let editor = open("sample.pdf");
 
@@ -1334,42 +980,14 @@ mod tests {
         let mut editor = open("sample.pdf");
         editor.move_page(0, 2).expect("page moved");
         assert_eq!(editor.source_pages(), [1, 2, 0]);
-        assert_eq!(editor.dropped_by_an_incremental_save(), ["page moves"]);
 
         editor.move_page(2, 0).expect("page moved back");
 
         assert_eq!(editor.source_pages(), [0, 1, 2]);
-        assert!(editor.dropped_by_an_incremental_save().is_empty());
     }
 
     #[test]
-    fn a_deletion_keeps_source_order_and_reports_only_itself() {
-        let mut editor = open("sample.pdf");
-        editor.delete_page(1).expect("page removed");
-
-        assert_eq!(editor.source_pages(), [0, 2]);
-        assert_eq!(editor.dropped_by_an_incremental_save(), ["page deletions"]);
-    }
-
-    // The region mirror is keyed by source page.
-    #[test]
-    fn a_queued_region_on_a_deleted_page_is_not_reported() {
-        let mut editor = open("sample.pdf");
-        editor
-            .queue_redaction(1, [10.0, 10.0, 50.0, 50.0], None)
-            .expect("region queued");
-        assert_eq!(
-            editor.dropped_by_an_incremental_save(),
-            ["queued redaction regions", "redaction marks"]
-        );
-
-        editor.delete_page(1).expect("page removed");
-
-        assert_eq!(editor.dropped_by_an_incremental_save(), ["page deletions"]);
-    }
-
-    #[test]
-    fn a_selection_reorders_the_mirror_and_reports_what_it_dropped() {
+    fn a_selection_reorders_the_mirror() {
         let mut editor = open("sample.pdf");
         editor.write_rotation(0, 90).expect("rotation written");
 
@@ -1377,21 +995,6 @@ mod tests {
 
         assert_eq!(editor.source_pages(), [2, 0]);
         assert_eq!(editor.effective_rotation(1).ok(), Some(90));
-        assert!(editor.pages_deleted());
-        assert_eq!(
-            editor.dropped_by_an_incremental_save(),
-            ["page deletions", "page moves", "page rotations"]
-        );
-    }
-
-    #[test]
-    fn selecting_every_page_in_order_leaves_nothing_to_report() {
-        let mut editor = open("sample.pdf");
-
-        editor.keep_pages(&[0, 1, 2]).expect("pages kept");
-
-        assert!(!editor.pages_deleted());
-        assert!(editor.dropped_by_an_incremental_save().is_empty());
     }
 
     #[test]
@@ -1446,27 +1049,16 @@ mod tests {
         assert!(editor.check_selection(&[1, 0]).is_ok());
     }
 
-    // No fixture fails a merge after its snapshot, so the incoming bytes are
-    // ones `prepare` would never accept.
     #[test]
     fn a_merge_failing_after_its_snapshot_discards_the_snapshot_flatten_warnings() {
         let mut editor = open("flatten_root_resources.pdf");
         editor.flatten_forms().expect("forms marked");
-        let incoming = Incoming {
-            bytes: b"not a pdf".to_vec(),
-            pages: vec![PageAttrs {
-                rotation: 0,
-                media_box: [0.0, 0.0, 612.0, 792.0],
-                crop_box: None,
-                owns_resources: true,
-            }],
-            tagged_page: None,
-        };
 
-        assert!(editor.merge(&incoming).is_err());
+        assert!(editor.merge(b"not a pdf").is_err());
         assert!(editor.all_flatten_warnings().is_empty());
 
         editor.save_to_bytes().expect("editor writes");
+        editor.record_full_write();
         assert_eq!(editor.all_flatten_warnings().len(), 1);
     }
 
@@ -1484,23 +1076,7 @@ mod tests {
         assert!(editor.all_flatten_warnings().is_empty());
 
         editor.save_to_bytes().expect("editor writes");
+        editor.record_full_write();
         assert_eq!(editor.all_flatten_warnings().len(), 1);
-    }
-
-    #[test]
-    fn page_properties_and_erases_are_reported_by_visible_page() {
-        let mut editor = open("sample.pdf");
-        editor.write_rotation(0, 90).expect("rotation written");
-        editor
-            .erase(2, &[[0.0, 0.0, 10.0, 10.0]])
-            .expect("erase recorded");
-        assert_eq!(
-            editor.dropped_by_an_incremental_save(),
-            ["page rotations", "erased regions"]
-        );
-
-        editor.clear_erase(2);
-
-        assert_eq!(editor.dropped_by_an_incremental_save(), ["page rotations"]);
     }
 }

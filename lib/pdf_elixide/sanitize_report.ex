@@ -13,7 +13,7 @@ defmodule PdfElixide.SanitizeReport do
   `:bytes_removed` does account for it, and
   `PdfElixide.Editor.metadata/1` is the direct check.
 
-  Sanitizing removes no page content. Use `PdfElixide.Editor.apply_redactions/1,2`
+  Sanitizing leaves page content alone. Use `PdfElixide.Editor.apply_redactions/1,2`
   for that.
   """
   @enforce_keys [:roots_removed, :bytes_removed]

@@ -151,10 +151,9 @@ a declared zero, not an absence. `:alignment` is `:left`, `:center` or `:right`,
 and is `nil` both for a field declaring no justification and for one declaring a
 value the PDF specification does not define.
 
-`:rect` is the field's own box, which not every field has. A field and its
-widget are often one dictionary, and then `:rect` is that widget's rectangle. A
-field whose widgets are separate objects — a radio group, or any field appearing
-on more than one page — reports `nil`, as does a field with no widget.
+`:rect` is the field's box. For a field drawn in several places — a radio group,
+or any field appearing on more than one page — it is the first widget's, and a
+field with no widget reports `nil`.
 Use `:widgets` for each widget's page and box; see
 [Where a field is on the page](#where-a-field-is-on-the-page).
 
@@ -200,22 +199,10 @@ deletions. A widget whose page was deleted reports `nil`.
 
 ### What a nested field inherits
 
-A field inherits its type. A leaf under a text-field parent is therefore a
-`PdfElixide.Form.Field.Text`, not an `Unknown`, even when it declares no type of
-its own. A field's own type takes precedence.
-
-These keys are resolved the same way, so a field nested under a parent
-reports the parent's value where it declares none of its own:
-
-  * `:flags`
-  * `:options`
-  * `:alignment`
-  * `:max_length`
-
-A field declaring its own replaces the inherited value outright rather than
-combining with it — the rule holds for all four, so a `/MaxLen 3` leaf under a
-`/MaxLen 12` parent caps at 3 and a `:push` button under a `:radio` parent stays
-a push button.
+A nested field inherits its type, `:flags`, `:options`, `:alignment` and
+`:max_length` when it has no value of its own for those attributes. Each local
+value replaces the inherited one. For example, a field with a maximum length
+of 3 keeps that limit under a parent whose limit is 12.
 
 The PDF specification does not require `:options` to be inherited, and readers
 differ. This library reports a parent's `/Opt` for a nested field that declares
@@ -229,11 +216,10 @@ the form.
 Read a named parent directly to reach its value; a grouping level with neither
 a name nor a type is not reported and its value cannot be reached.
 
-A field written *inline* rather than as an indirect reference inherits nothing.
-The PDF specification requires `/Fields` and `/Kids` entries to reference
-separate objects. A hand-built form that puts a field dictionary directly in
-either array is still reported, but only with what its dictionary declares. Its
-referenced children remain unaffected.
+A field stored inline in `/Fields` or `/Kids` reports only its own attributes.
+Referenced children still follow the usual inheritance rules.
+`PdfElixide.Form.put_value/3` returns
+`{:error, %PdfElixide.Error{reason: :unsupported}}` for an inline field.
 
 ### A choice field's options
 
@@ -276,36 +262,31 @@ above. What follows applies to both, and to producing a value rather than
 reading one — writing one back with `PdfElixide.Form.put_value/3`, or exporting
 one with `PdfElixide.Form.export/3`.
 
-Setting a button field writes `/Yes` for `true` and `/Off` for `false`, and
-those are the only two states `put_value/3` can produce. That makes the
-read-then-write round trip lossy for some check boxes and radio groups, in two
-ways.
+**`true` checks a box, whatever its on-state is called.** `put_value/3` writes the
+one on-state the field's widgets declare, or `/Yes` when they declare none, and
+`false` or `nil` writes `/Off`.
 
-**A box whose on-state is `/On` rather than `/Yes` becomes unchecked after a
-read-then-write round trip.** It reads as `true`, since both names mean
-"checked", but writing that `true` back emits `/Yes` — which is not the state
-the widget declares. Check `"Yes" in field.on_states` before writing `true`;
-`["On"]` means the write will not check the box. (`/No` collapses to `false`
-and writes the universal `/Off` state harmlessly.)
+**A string selects a state by name**, which is how a radio group is set. It has to
+be one of the field's `:on_states`, or an export value from its options:
 
-An empty `:on_states` decides nothing: the widget declares no states, so there
-is nothing to compare `/Yes` against.
+```elixir
+Form.field!(editor, "plan").on_states
+#=> ["Basic", "Premium"]
 
-`export/3` loses it identically, and there the loss travels: an `/On` box
-exports as `Yes` in both formats, so data exported from one copy of a form
-cannot re-check that box in another. The same `:on_states` check predicts it.
-A custom on-state survives an export because it is not collapsed to `true`.
+Form.put_value!(editor, "plan", "Premium")
+```
 
-**A box whose on-state is a *custom* name — `/Export1`, say — cannot be checked
-at all.** `true` writes `/Yes`, which matches no widget state, and no other
-value writes a PDF name either. `:on_states` reveals the custom name but does
-not make it writable. Writing it as a string is not a workaround: it also puts a
-string in the widget's `/AS`, where the PDF specification requires a name, so a
-reader may not render the field as intended.
+A value that selects nothing is refused with
+`{:error, %PdfElixide.Error{reason: :unsupported}}` and changes nothing: a name
+the field does not have, `true` on a field with several on-states, or a list. A
+field with an empty `:on_states` declares nothing to check against, so any name is
+accepted.
 
-Either field needs its dictionaries edited directly, which this library does not
-expose. Reading such a field is unaffected; the limitation is in the value
-produced from it — written back, or exported.
+**Reading loses the difference between `/Yes` and `/On`.** Both read as `true`,
+and any other name reads as a string. Writing `true` back is still right, because
+it picks the state the box declares. An export is the exception: `export/3` writes
+`Yes` for either, so data exported from one copy of a form may not match an `/On`
+box in another. Check `:on_states` before exchanging such data.
 
 ## Filling a form
 
@@ -359,19 +340,10 @@ end
 
 ### Text a field cannot hold
 
-Some text would be read back as different characters, so writing it raises
-`ArgumentError`:
-
-  * a nonbreaking space (U+00A0) or a soft hyphen (U+00AD);
-  * a control character other than tab, line feed and carriage return;
-  * text starting with `"þÿ"`, `"ÿþ"` or `"ï»¿"`, which a reader takes for a
-    byte-order mark;
-  * text made only of characters up to U+00FF whose bytes, one per character,
-    spell other UTF-8 text: `"Â£"` would read back as `"£"`.
-
-Use a plain space for a nonbreaking space, and leave the others out. The same
-rule applies to the names, values, options, captions and tooltips of fields made
-with `PdfElixide.Builder`.
+Text starting with `"þÿ"`, `"ÿþ"` or `"ï»¿"` would be read back as different
+characters, since a reader takes those for a byte-order mark. Writing it raises
+`ArgumentError`. The same rule applies to the names, values, options, captions
+and tooltips of fields made with `PdfElixide.Builder`.
 
 ## Several fields at once
 
@@ -426,9 +398,9 @@ unsaved edits**, so write before you close.
 ```
 
 Both accept `t:PdfElixide.Editor.save_opts/0`, including `:encryption` (see
-[Encryption](encryption.md)); only `save/3` takes `incremental: true`. For an
-editor opened from a file, an incremental save can append field values and
-document information while retaining the original AcroForm structure:
+[Encryption](encryption.md)) and `:incremental`. An incremental save appends
+field values and document information while retaining the original AcroForm
+structure:
 
 ```elixir
 {:ok, editor} = Editor.save(editor, "path/to/filled.pdf", incremental: true)
@@ -440,10 +412,10 @@ Other pending changes, including flatten marks, require a full rewrite. See
 
 ### How a saved value is displayed
 
-Saving a value leaves its display to the viewer. Viewers that use only the
-stored appearance may show the previous value or a blank field.
-
-For consistent display, [flatten the form](#flattening) and check the warnings.
+Saving redraws a field you set, so viewers show the new value. A value the
+field's font cannot show is saved without a drawing: a viewer that draws fields
+itself shows it, and others leave the box blank.
+[The warnings](#check-the-warnings) name the character.
 
 ## Exporting field data
 
@@ -481,7 +453,7 @@ end
 
 What comes out is exactly what `PdfElixide.Form.fields/1` reports for the same
 source, under the same fully qualified names — `person.first`, not `first`. That
-is also the limit: an exported check box value is not always faithful, per
+is also the limit: an `/On` check box is exported as `Yes`, per
 [Check boxes and radio groups](#check-boxes-and-radio-groups) above.
 
 ### Which format
@@ -490,29 +462,19 @@ is also the limit: an exported check box value is not always faithful, per
 XML counterpart. Both name every field and carry its value; they differ in what
 they can carry faithfully.
 
-**`:fdf` cannot represent a value outside ASCII.** It writes the value as UTF-8
-inside a PDF literal string, where a conforming reader decodes it as
-PDFDocEncoded — so even a Latin-1 name like `"Müller"` arrives as `MÃ¼ller`.
-`:xfdf` declares UTF-8 and preserves non-ASCII text, subject to the character
-and value-shape limitations below.
+Both carry any text. FDF is what older form tools read; XFDF is the easier one to
+parse or build outside a PDF tool.
 
-**Prefer `:xfdf` unless every value is certainly ASCII**, or unless the tool
-receiving the data reads only FDF.
+**XFDF replaces characters that XML forbids.** `NUL`, the rest of
+`0x01`–`0x1F` apart from tab, newline and carriage return, and
+`U+FFFE`/`U+FFFF` come out as `U+FFFD`, in names as well as values. FDF writes
+them as they are. A `:file_spec` carrying one raises in both formats, since you
+supplied it and can fix it.
 
-**Neither format escapes a control character.** A value or field name holding
-one XML forbids — `NUL`, the rest of `0x01`–`0x1F` apart from tab, newline and
-carriage return, and `U+FFFE`/`U+FFFF` — is written through verbatim, which
-makes the XFDF not well-formed XML even though the export reports success. A
-`:file_spec` carrying one raises, since you supplied it and can fix it. One
-already in the PDF's own field names or values does not, since refusing it would
-make a document you cannot edit un-exportable.
-
-Two XFDF shapes to know before parsing it back. A multi-select field's values
-are joined into one `<value>` element separated by commas, so a value containing
-a comma cannot be told from two values. And a field whose value is the empty
+One XFDF shape to know before parsing it back: a field whose value is the empty
 string emits no `<value>` element, which is what a field with no value emits
-too. FDF keeps both distinctions — an array stays an array, and only a valueless
-field omits `/V`.
+too. FDF keeps the distinction. A multi-select field emits one `<value>` element
+for each selected value.
 
 ### Naming the source file
 
@@ -528,8 +490,7 @@ Form.export!(doc, :xfdf, file_spec: "form.pdf")
 ```
 
 It is a label carried in the exported bytes, not a path this library reads or
-writes, and nothing fills it in from the handle. A non-ASCII `:file_spec`
-carries the same FDF caveat as a non-ASCII value.
+writes, and nothing fills it in from the handle.
 
 ### What is left out, and what is not
 
@@ -571,12 +532,6 @@ editor
 `PdfElixide.Editor.flatten_annotations/1` is the same idea for annotations —
 notes, highlights, stamps — and is a separate mark from the form one.
 
-**Neither works on an encrypted source.** Both calls return
-`{:error, %PdfElixide.Error{reason: :unsupported}}`. Write the document out
-first and flatten the result — see
-[What an encrypted source cannot do](encryption.md#what-an-encrypted-source-cannot-do).
-Filling is unaffected.
-
 **Nothing happens until the next full write.** Both calls only *mark* what to
 flatten; the drawing happens inside `PdfElixide.Editor.save/3` or
 `PdfElixide.Editor.to_binary/2`. Until then `PdfElixide.Form.fields/1` still
@@ -591,29 +546,17 @@ flattening in one session means writing a full rewrite; see
 unflatten; reopen the source if you need an unflattened document. Writing twice
 gives you two flattened files.
 
-**Generated text supports only ASCII.** Flattening generates text for newly
-filled fields, fields without an appearance, and eligible saved values with
-blank appearances. Other appearances are copied unchanged, even if they show
-an older value. Generated text uses the field's font size and color, without
-its background or border. Leave non-ASCII values unflattened.
+**What is drawn is the field's appearance.** A field you set, or one that has no
+appearance, is drawn from its value with the field's own font size and color, and
+a password field is drawn as asterisks. Any other appearance is copied as it is,
+even if it shows an older value than the field holds. Hidden fields are skipped.
 
-**Some saved values cannot be redrawn:** non-ASCII values, password fields,
-fields with several widgets, shared names or final name segments, and names or
-rectangles flattening cannot read. These are named in
-[the warnings](#check-the-warnings). Hidden saved fields are skipped without a
-warning.
+**Characters outside Windows-1252 cannot be drawn**, unless the appearance
+already shows them. Cyrillic, Greek and Chinese text are examples.
 
-**Large forms may be redrawn only in part.** A form of up to about a thousand
-fields is redrawn in full. Past that, the warnings name values left behind by
-the automatic redraw limit. Set those values again with
-`PdfElixide.Form.put_values/2` before flattening to request their redraw.
-
-**A flatten is drawn above a redaction box on the same page.** A page the write
-actually redacts also loses its widgets — along with every other annotation on
-it — and a flatten on the same editor paints the field appearances over the box.
-A page that was only marked, with no `/Redact` annotation and no queued region,
-keeps them. See
-[Redaction](redaction.md) for the order and the workflow that avoids it.
+**A redaction on the same page wins.** Flattened text inside a redacted region
+is removed with the rest, on the same editor; see
+[Keeping annotation appearances](redaction.md#keeping-annotation-appearances).
 
 ### What each one leaves behind
 
@@ -632,18 +575,16 @@ links, and highlights unchanged. In hand-built PDFs, however, an annotation
 written *inline* in `/Annots` rather than as an indirect reference is silently
 dropped regardless of type.
 
-`PdfElixide.Editor.flatten_annotations/1` has broader, page-wide removal
-behavior; its API documentation describes what happens when an appearance cannot
-be produced. Do not mark both kinds of flattening on the same page: where
-appearances are produced, the two marks are applied independently and fields can
-be drawn twice.
+`PdfElixide.Editor.flatten_annotations/1` is the other way round: it removes the
+annotations it can draw, and leaves form widgets and annotations without an
+appearance in place. Both can be used on the same page.
 
 ### Check the warnings
 
-`PdfElixide.Editor.flatten_warnings/1` reports problems with flattening.
-Field-text warnings appear once the field is marked and update when its value
-changes. Other warnings appear during writes and accumulate for the editor's
-lifetime. Read the list after the write you care about:
+`PdfElixide.Editor.flatten_warnings/1` reports what a write could not draw. Read
+the list after the write you care about: each full write starts it over, apart
+from the entries starting with `field 'NAME'`, which follow the values and marks
+the editor holds now.
 
 ```elixir
 {:ok, bytes} = editor |> Form.flatten!() |> Editor.to_binary()
@@ -660,22 +601,21 @@ widgets whose appearance streams cannot be loaded can be lost without a warning.
 
 Reported cases include:
 
-  * **A field holds non-ASCII text.** Generated text has incorrect characters.
-  * **A value could not be drawn into its appearance.** The field keeps its
-    previous appearance, which may be blank or show an older value.
+  * **A value holds a character the field's font cannot show.** The field keeps
+    its previous appearance, or is drawn with substitute characters when it has
+    none. The warning names the character or the field. Leave the field
+    unflattened, or draw the text yourself.
+  * **A value could not be drawn into its appearance.** One of the field's
+    widgets does not carry the field's name. Save the document, open the result
+    and flatten that instead.
   * **A field shares its name with another widget.** Its value may be drawn on
-    that widget too.
+    that widget too. Saving first avoids this as well.
   * **A field with no appearance stream that could not be given one.** The
-    warning names the field. If another appearance causes that page to be
-    flattened, the field is removed without being drawn; if the page produces no
-    appearances at all, nothing on it is drawn or removed.
+    warning names the field, which is removed without being drawn.
+  * **A calculated field was not recomputed.** This library runs no scripts, so a
+    total still shows the value it had. Set it yourself.
   * **An XFA form left as it was** after a per-page flatten, whose XFA data may
     still reference widgets that are now gone.
-
-Each text warning starts with `field 'NAME'`, the field's full name. Leave it
-unflattened, use an ASCII value for a text-encoding warning, or draw the text
-yourself. Values beyond Latin-1 may also produce an unnamed warning suggesting
-wider font support; this library has no such option.
 
 ## Signature fields
 

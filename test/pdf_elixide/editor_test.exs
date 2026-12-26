@@ -12,6 +12,7 @@ defmodule PdfElixide.EditorTest do
   alias PdfElixide.Error
   alias PdfElixide.Form
   alias PdfElixide.Geometry.Rect
+  alias PdfElixide.RawPdf
 
   @fixtures Path.join([__DIR__, "..", "fixtures"])
   @valid_pdf Path.join(@fixtures, "sample.pdf")
@@ -21,15 +22,14 @@ defmodule PdfElixide.EditorTest do
   @no_pages_pdf Path.join(@fixtures, "no_pages.pdf")
   @invalid_pdf Path.join(@fixtures, "invalid.bin")
   @flatten_pdf Path.join(@fixtures, "flatten.pdf")
+  @annotations_pdf Path.join(@fixtures, "annotations.pdf")
   @rotation_pdf Path.join(@fixtures, "rotation.pdf")
   @broken_page_pdf Path.join(@fixtures, "broken_page.pdf")
   @attachments_pdf Path.join(@fixtures, "attachments.pdf")
   @attachments_cyclic_pdf Path.join(@fixtures, "attachments_cyclic.pdf")
   @metadata_pdf Path.join(@fixtures, "metadata.pdf")
   @redact_pdf Path.join(@fixtures, "redact.pdf")
-  @redact_indirect_pdf Path.join(@fixtures, "redact_indirect_contents.pdf")
   @redact_unreadable_contents_pdf Path.join(@fixtures, "redact_unreadable_contents.pdf")
-  @redact_unreadable_annotated_pdf Path.join(@fixtures, "redact_unreadable_annotated.pdf")
   @redact_unknown_font_pdf Path.join(@fixtures, "redact_unknown_font.pdf")
   @sanitize_pdf Path.join(@fixtures, "sanitize.pdf")
   @redact_partial_pdf Path.join(@fixtures, "redact_partial.pdf")
@@ -68,14 +68,10 @@ defmodule PdfElixide.EditorTest do
   @degenerate_box_pdf Path.join(@fixtures, "degenerate_box.pdf")
   # `flatten.pdf` with fonts on its root `/Pages`, so a page without resources of
   # its own is refused, and a widget that warns when flattened.
-  @flatten_root_resources_pdf Path.join(@fixtures, "flatten_root_resources.pdf")
-  @merge_page_references_pdf Path.join(@fixtures, "merge_page_references.pdf")
   # Page 0 is allowed; pages 1 to 3 name a destination or thread indirectly.
-  @merge_indirect_destinations_pdf Path.join(@fixtures, "merge_indirect_destinations.pdf")
   @merge_deep_chain_pdf Path.join(@fixtures, "merge_deep_chain.pdf")
   @merge_too_deep_pdf Path.join(@fixtures, "merge_too_deep.pdf")
   # Page 0 is allowed; pages 1 to 6 carry a page action on the form.
-  @merge_named_fields_pdf Path.join(@fixtures, "merge_named_fields.pdf")
   # Its page draws a form XObject carrying `/StructParent`.
   @merge_tagged_xobject_pdf Path.join(@fixtures, "merge_tagged_xobject.pdf")
   @merge_tagged_xobject_plural_pdf Path.join(@fixtures, "merge_tagged_xobject_plural.pdf")
@@ -284,19 +280,40 @@ defmodule PdfElixide.EditorTest do
       assert {:ok, %Editor{}} = Editor.from_binary(bytes)
     end
 
-    test "to_binary/2 with incremental: true raises, and accepts incremental: false" do
-      editor = Editor.open!(@form_pdf)
+    test "to_binary/2 with incremental: true appends to the source" do
+      source = File.read!(@form_pdf)
+
+      for editor <- [Editor.open!(@form_pdf), Editor.from_binary!(source)] do
+        on_exit(fn -> Editor.close(editor) end)
+        Form.put_value!(editor, "full_name", "Ada")
+
+        bytes = Editor.to_binary!(editor, incremental: true)
+
+        assert String.starts_with?(bytes, source)
+        assert "Ada" == bytes |> Document.from_binary!() |> Form.value!("full_name")
+        # Only a full rewrite carries every edit, so only it clears the flag.
+        assert Editor.modified?(editor)
+      end
+    end
+
+    test "linearize: true is refused where pages inherit from the page tree" do
+      editor = Editor.open!(@valid_pdf)
       on_exit(fn -> Editor.close(editor) end)
 
-      assert_raise ArgumentError, ~r/^invalid :incremental, to_binary\/2 writes a whole/, fn ->
-        Editor.to_binary(editor, incremental: true)
-      end
+      assert {:error, %Error{reason: :unsupported}} = Editor.to_binary(editor, linearize: true)
+      assert {:ok, _} = Editor.to_binary(editor)
+    end
 
-      assert_raise ArgumentError, ~r/^invalid :incremental/, fn ->
-        Editor.to_binary!(editor, incremental: true)
-      end
+    test "linearize: true writes a linearized file" do
+      editor = Editor.from_binary!(RawPdf.page("", "", "", []))
+      on_exit(fn -> Editor.close(editor) end)
 
-      assert {:ok, _bytes} = Editor.to_binary(editor, incremental: false)
+      assert Editor.to_binary!(editor, linearize: true) =~ "/Linearized"
+      refute Editor.to_binary!(editor) =~ "/Linearized"
+
+      assert_raise ArgumentError, ~r/^:linearize cannot be combined with incremental/, fn ->
+        Editor.to_binary(editor, linearize: true, incremental: true)
+      end
     end
 
     test "to_binary/2 with a non-boolean option raises, naming the option" do
@@ -393,23 +410,23 @@ defmodule PdfElixide.EditorTest do
   describe "save/3 over an existing file" do
     @describetag :tmp_dir
 
-    # Missing startxref permits opening but fails after incremental writing begins.
     setup %{tmp_dir: tmp_dir} do
       path = Path.join(tmp_dir, "source.pdf")
-      File.write!(path, @valid_pdf |> File.read!() |> String.replace("startxref", "startxreX"))
+      File.cp!(@valid_pdf, path)
 
       %{path: path, original: File.read!(path)}
     end
 
-    test "leaves the file untouched when an in-place incremental save fails", %{
+    test "appends to the file it was opened from", %{
       path: path,
       original: original,
       tmp_dir: tmp_dir
     } do
       editor = open_editor(path) |> Editor.set_title!("Changed")
 
-      assert {:error, %Error{reason: :invalid_pdf}} = Editor.save(editor, path, incremental: true)
-      assert File.read!(path) == original
+      assert {:ok, ^editor} = Editor.save(editor, path, incremental: true)
+      assert String.starts_with?(File.read!(path), original)
+      assert Document.metadata!(open(path)).title == "Changed"
       assert File.ls!(tmp_dir) == ["source.pdf"]
     end
 
@@ -490,7 +507,7 @@ defmodule PdfElixide.EditorTest do
       {:ok, out_path: path}
     end
 
-    for algorithm <- [:aes128, :rc4_128] do
+    for algorithm <- [:aes256, :aes128, :rc4_128] do
       test "#{algorithm} writes a file whose content survives the round trip",
            %{out_path: out_path} do
         editor = Editor.open!(@valid_pdf)
@@ -584,14 +601,6 @@ defmodule PdfElixide.EditorTest do
       doc = Document.open!(out_path)
       refute Document.encrypted?(doc)
       assert Document.permissions!(doc) == nil
-    end
-
-    test ":aes256 raises, naming the algorithm" do
-      editor = Editor.open!(@valid_pdf)
-
-      assert_raise ArgumentError, ~r/:aes256/, fn ->
-        Editor.to_binary(editor, encryption: [algorithm: :aes256])
-      end
     end
 
     test ":rc4_40 raises, naming the algorithm" do
@@ -750,57 +759,35 @@ defmodule PdfElixide.EditorTest do
         assert String.trim(Document.text!(doc, 0)) == "Page One"
       end
 
-      test "#{name}: an incremental save is refused however the editor was built",
+      test "#{name}: an incremental save keeps the encryption and the password",
            %{out_path: out_path} do
         for editor <- [
               Editor.open!(@fixture, password: @password),
               Editor.from_binary!(File.read!(@fixture), password: @password)
             ] do
-          assert {:error, %Error{reason: :unsupported, message: message}} =
-                   Editor.save(editor, out_path, incremental: true)
+          Editor.set_title!(editor, "Appended Title")
+          assert {:ok, ^editor} = Editor.save(editor, out_path, incremental: true)
 
-          assert message =~ "encrypted"
-          refute File.exists?(out_path)
+          bytes = File.read!(out_path)
+          assert String.starts_with?(bytes, File.read!(@fixture))
+          refute bytes =~ "Appended Title"
+
+          doc = Document.open!(out_path, password: @password)
+          assert Document.metadata!(doc).title == "Appended Title"
+          assert String.trim(Document.text!(doc, 0)) == "Page One"
         end
       end
 
-      test "#{name}: a pending edit does not change which reason the refusal gives",
-           %{out_path: out_path} do
-        editor = Editor.open!(@fixture, password: @password)
-        assert {:ok, ^editor} = Editor.delete_page(editor, 0)
-
-        assert {:error, %Error{reason: :unsupported, message: message}} =
-                 Editor.save(editor, out_path, incremental: true)
-
-        assert message =~ "encrypted"
-        refute message =~ "page deletions"
-      end
-
-      test "#{name}: the operations that read a source stream are refused" do
+      test "#{name}: a redaction removes the text it covers" do
         editor = Editor.open!(@fixture, password: @password)
 
-        rect = %Rect{x: 65.0, y: 690.0, width: 185.0, height: 35.0}
-
-        for call <- [
-              fn -> Editor.add_redaction(editor, 0, rect) end,
-              fn -> Editor.apply_redactions(editor) end,
-              fn -> Editor.flatten_annotations(editor) end,
-              fn -> Editor.flatten_annotations(editor, 0) end,
-              fn -> Form.flatten(editor) end,
-              fn -> Form.flatten(editor, 0) end
-            ] do
-          assert {:error, %Error{reason: :unsupported, message: message}} = call.()
-          assert message =~ "encrypted"
-        end
-      end
-
-      test "#{name}: a refused pass leaves the editor usable" do
-        editor = Editor.open!(@fixture, password: @password)
-
-        assert {:error, %Error{reason: :unsupported}} = Editor.apply_redactions(editor)
+        rect = %Rect{x: 0.0, y: 0.0, width: 612.0, height: 792.0}
+        Editor.add_redaction!(editor, 0, rect)
+        assert %{glyphs_removed: removed} = Editor.apply_redactions!(editor)
+        assert removed > 0
 
         doc = editor |> Editor.to_binary!() |> Document.from_binary!()
-        assert String.trim(Document.text!(doc, 0)) == "Page One"
+        assert Enum.map(0..1, &String.trim(Document.text!(doc, &1))) == ["", "Page Two"]
       end
 
       test "#{name}: marking, metadata and page structure still work" do
@@ -834,39 +821,15 @@ defmodule PdfElixide.EditorTest do
       assert {:ok, ^plain} = Editor.save(plain, out_path, incremental: true)
     end
 
-    test "a rewrite that would drop unencrypted metadata is refused", %{out_path: out_path} do
-      editor = Editor.open!(@encrypted_cleartext_metadata_pdf, password: "secret")
+    test "metadata stored unencrypted survives a rewrite and an incremental save" do
+      for fixture <- [@encrypted_cleartext_metadata_pdf, @encrypted_indirect_metadata_flag_pdf],
+          opts <- [[], [incremental: true]] do
+        editor = Editor.open!(fixture, password: "secret")
+        bytes = Editor.to_binary!(editor, opts)
+        doc = Document.from_binary!(bytes, password: "secret")
 
-      doc = Document.open!(@encrypted_cleartext_metadata_pdf, password: "secret")
-      assert {:ok, %{title: "Test Title"}} = Document.xmp_metadata(doc)
-      :ok = Document.close(doc)
-
-      assert {:error, %Error{reason: :unsupported, message: message}} = Editor.to_binary(editor)
-      assert message =~ "metadata"
-
-      assert {:error, %Error{reason: :unsupported}} = Editor.save(editor, out_path)
-      refute File.exists?(out_path)
-    end
-
-    # The rewrite refusal must not preempt this one: an incremental update
-    # appends, so the metadata is not at risk and sanitizing would not help.
-    test "an incremental save of the same source is refused for being encrypted",
-         %{out_path: out_path} do
-      editor = Editor.open!(@encrypted_cleartext_metadata_pdf, password: "secret")
-
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.save(editor, out_path, incremental: true)
-
-      assert message =~ "cannot be saved incrementally"
-      refute message =~ "metadata"
-      refute File.exists?(out_path)
-    end
-
-    test "the refusal survives an indirect /EncryptMetadata" do
-      editor = Editor.open!(@encrypted_indirect_metadata_flag_pdf, password: "secret")
-
-      assert {:error, %Error{reason: :unsupported, message: message}} = Editor.to_binary(editor)
-      assert message =~ "metadata"
+        assert {:ok, %{title: "Test Title"}} = Document.xmp_metadata(doc)
+      end
     end
 
     test "a null /Metadata entry is not metadata to preserve" do
@@ -885,7 +848,7 @@ defmodule PdfElixide.EditorTest do
       :ok = Document.close(src)
     end
 
-    test "scrubbing the metadata first lets the rewrite through" do
+    test "scrubbing removes metadata stored unencrypted" do
       editor = Editor.open!(@encrypted_cleartext_metadata_pdf, password: "secret")
 
       assert {:ok, %PdfElixide.SanitizeReport{}} = Editor.sanitize(editor, scrub_metadata: true)
@@ -1398,18 +1361,18 @@ defmodule PdfElixide.EditorTest do
       refute Editor.modified?(editor)
     end
 
-    test "marks an unedited editor whose source has /Info as modified" do
+    test "leaves an unedited editor whose source has /Info unmodified" do
       editor = Editor.open!(@metadata_pdf)
       on_exit(fn -> Editor.close(editor) end)
       refute Editor.modified?(editor)
 
       bytes = Editor.extract_pages!(editor, [0])
 
-      assert Editor.modified?(editor)
+      refute Editor.modified?(editor)
       assert Document.metadata!(Document.from_binary!(bytes)).title == "Test Title"
     end
 
-    test "marks an unedited editor as modified once an attachment has been written" do
+    test "leaves an unedited editor unmodified once an attachment has been written" do
       editor = Editor.open!(@valid_pdf)
       on_exit(fn -> Editor.close(editor) end)
       editor |> Editor.embed_file!("data.csv", "a,b\n") |> Editor.to_binary!()
@@ -1417,7 +1380,7 @@ defmodule PdfElixide.EditorTest do
 
       bytes = Editor.extract_pages!(editor, [0])
 
-      assert Editor.modified?(editor)
+      refute Editor.modified?(editor)
       extracted = Document.from_binary!(bytes)
       on_exit(fn -> Document.close(extracted) end)
       assert [%EmbeddedFile{name: "data.csv"}] = Document.embedded_files!(extracted)
@@ -1432,16 +1395,6 @@ defmodule PdfElixide.EditorTest do
 
       refute Document.encrypted?(doc)
       assert Document.page_count!(doc) == 1
-    end
-
-    test "refuses a source whose unencrypted metadata a rewrite would drop" do
-      editor = Editor.open!(@encrypted_cleartext_metadata_pdf, password: "secret")
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.extract_pages(editor, [0])
-
-      assert message =~ "metadata"
     end
 
     test "reports a bad selection before refusing the source" do
@@ -1736,14 +1689,177 @@ defmodule PdfElixide.EditorTest do
       assert saved_rotations(editor) |> hd() == 90
     end
 
-    test "attachments become part of the document, so another is refused" do
+    test "attachments can still be added after a merge" do
       editor = Editor.open!(@valid_pdf)
       on_exit(fn -> Editor.close(editor) end)
 
-      editor |> Editor.embed_file!("data.csv", "a,b\n") |> Editor.merge!(@fonts_pdf)
+      editor
+      |> Editor.embed_file!("data.csv", "a,b\n")
+      |> Editor.merge!(@fonts_pdf)
+      |> Editor.embed_file!("more.csv", "c,d\n")
 
-      assert {:error, %Error{reason: :unsupported}} =
-               Editor.embed_file(editor, "more.csv", "c,d\n")
+      written = Document.from_binary!(Editor.to_binary!(editor))
+      on_exit(fn -> Document.close(written) end)
+
+      assert written |> Document.embedded_files!() |> Enum.map(& &1.name) == [
+               "data.csv",
+               "more.csv"
+             ]
+    end
+
+    test "carries a page's annotations" do
+      editor = Editor.open!(@valid_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+      source = Document.open!(@annotations_pdf)
+      on_exit(fn -> Document.close(source) end)
+
+      Editor.merge!(editor, @annotations_pdf)
+      written = Document.from_binary!(Editor.to_binary!(editor))
+      on_exit(fn -> Document.close(written) end)
+
+      kept = &Enum.map(&1, fn a -> {a.subtype, a.rect, a.action, a.contents} end)
+      own = Document.annotations!(source, 0)
+      assert own != []
+      assert kept.(Document.annotations!(written, 3)) == kept.(own)
+    end
+
+    test "carries a page's layers" do
+      editor = Editor.open!(@valid_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      Editor.merge!(editor, @render_layers_pdf)
+      written = Document.from_binary!(Editor.to_binary!(editor))
+      on_exit(fn -> Document.close(written) end)
+
+      assert Document.layers!(written) == ["Shown Layer", "Hidden Layer"]
+    end
+
+    # `sample.pdf` declares its font on the `/Pages` node, not on each page.
+    test "carries the resources a page inherits" do
+      editor = Editor.open!(@fonts_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      Editor.merge!(editor, @valid_pdf)
+
+      assert merged_texts(editor) == source_texts(@fonts_pdf) ++ source_texts(@valid_pdf)
+    end
+
+    # `degenerate_box.pdf`'s pages declare no resources; `sample.pdf`'s root
+    # declares a font.
+    test "a page without resources takes none from this document" do
+      editor = Editor.open!(@valid_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      Editor.merge!(editor, @degenerate_box_pdf)
+      written = Document.from_binary!(Editor.to_binary!(editor))
+      on_exit(fn -> Document.close(written) end)
+
+      assert Document.fonts!(written, 0) != []
+      assert Document.fonts!(written, 3) == []
+    end
+
+    test "tagged pages keep their text and this document its own structure" do
+      own = Document.open!(@structured_pdf)
+      on_exit(fn -> Document.close(own) end)
+      count = Document.page_count!(own)
+
+      for incoming <- [
+            @actualtext_pdf,
+            @merge_tagged_xobject_pdf,
+            @merge_tagged_xobject_plural_pdf
+          ] do
+        editor = Editor.open!(@structured_pdf)
+        on_exit(fn -> Editor.close(editor) end)
+        source = Document.open!(incoming)
+        on_exit(fn -> Document.close(source) end)
+
+        Editor.merge!(editor, incoming)
+        written = Document.from_binary!(Editor.to_binary!(editor))
+        on_exit(fn -> Document.close(written) end)
+
+        assert Document.text!(written, count) == Document.text!(source, 0)
+
+        for index <- 0..(count - 1) do
+          assert Document.to_markdown!(written, index) == Document.to_markdown!(own, index)
+        end
+      end
+    end
+
+    # Pages naming other pages, threads and form fields from annotations,
+    # actions and `/SeparationInfo`.
+    test "pages that refer to the rest of their document keep their text" do
+      for name <- [
+            "merge_page_references.pdf",
+            "merge_indirect_destinations.pdf",
+            "merge_named_fields.pdf",
+            "merge_null_resources.pdf"
+          ] do
+        path = Path.join(@fixtures, name)
+        editor = Editor.open!(@fonts_pdf)
+        on_exit(fn -> Editor.close(editor) end)
+
+        Editor.merge!(editor, path)
+
+        assert merged_texts(editor) == source_texts(@fonts_pdf) ++ source_texts(path)
+      end
+    end
+
+    test "does not carry the incoming outline" do
+      editor = Editor.open!(@valid_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      Editor.merge!(editor, @outline_pdf)
+
+      assert Editor.to_binary!(editor) |> Document.from_binary!() |> Document.outline!() == []
+    end
+
+    test "a field whose name is taken joins as a second field of that name" do
+      editor = Editor.open!(@flatten_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+      Form.put_value!(editor, "full_name", "Ada")
+
+      Editor.merge!(editor, @flatten_pdf)
+      written = Document.from_binary!(Editor.to_binary!(editor))
+      on_exit(fn -> Document.close(written) end)
+
+      assert ["Ada", other] =
+               for(%{name: "full_name", value: value} <- Form.fields!(written), do: value)
+
+      assert other != "Ada"
+    end
+
+    test "the written version covers the newer of the two documents" do
+      editor = Editor.open!(@fonts_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+      assert Editor.version(editor) == {1, 3}
+
+      Editor.merge!(editor, @structured_pdf)
+
+      assert "%PDF-1.7" <> _ = Editor.to_binary!(editor)
+    end
+
+    # Nested deeper than a dirty scheduler's stack can recurse through.
+    test "a page whose objects nest deeply merges or is refused, changing nothing" do
+      editor = Editor.open!(@fonts_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      for path <- [@merge_deep_chain_pdf, @merge_too_deep_pdf] do
+        before = Editor.page_count!(editor)
+
+        case Editor.merge(editor, path) do
+          {:ok, ^editor} -> assert Editor.page_count!(editor) == before + 1
+          {:error, %Error{}} -> assert Editor.page_count!(editor) == before
+        end
+      end
+    end
+
+    test "merges a document that opens without a password" do
+      editor = Editor.open!(@valid_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      Editor.merge!(editor, @encrypted_owner_only_pdf)
+
+      assert merged_texts(editor) == source_texts(@valid_pdf) ++ source_texts(@fonts_pdf)
     end
 
     test "keeps the flatten warnings a pending flatten produced" do
@@ -1753,109 +1869,6 @@ defmodule PdfElixide.EditorTest do
       editor |> Form.flatten!() |> Editor.merge!(@fonts_pdf)
 
       assert Enum.any?(Editor.flatten_warnings!(editor), &(&1 =~ "orphan"))
-    end
-
-    test "refuses a document whose pages carry annotations, changing nothing" do
-      editor = Editor.open!(@valid_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.merge(editor, @flatten_pdf)
-
-      assert message =~ "annotations"
-      assert Editor.page_count!(editor) == 3
-      refute Editor.modified?(editor)
-    end
-
-    # Its second page names pages through `/SeparationInfo`, not an annotation.
-    test "refuses a page that refers to other pages through any entry" do
-      editor = Editor.open!(@valid_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.merge(editor, @merge_page_references_pdf)
-
-      assert message =~ "Page 1"
-      assert message =~ "separation"
-      assert Editor.page_count!(editor) == 3
-      refute Editor.modified?(editor)
-    end
-
-    test "refuses a page that uses layers, changing nothing" do
-      editor = Editor.open!(@valid_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.merge(editor, @render_layers_pdf)
-
-      assert message =~ "layers"
-      assert Editor.page_count!(editor) == 3
-      refute Editor.modified?(editor)
-    end
-
-    # Nested deeper than a dirty scheduler's stack can recurse through.
-    test "merges a page whose objects nest deeply" do
-      editor = Editor.open!(@fonts_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert {:ok, ^editor} = Editor.merge(editor, @merge_deep_chain_pdf)
-      assert Editor.page_count!(editor) == 3
-    end
-
-    test "refuses a page nested more deeply than a merge can copy, changing nothing" do
-      editor = Editor.open!(@fonts_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.merge(editor, @merge_too_deep_pdf)
-
-      assert message =~ "Page 0"
-      assert message =~ "nests its objects"
-      assert Editor.page_count!(editor) == 2
-      refute Editor.modified?(editor)
-    end
-
-    test "refuses a page action that acts on the form, changing nothing" do
-      editor = Editor.open!(@fonts_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.merge(editor, @merge_named_fields_pdf)
-
-      assert message =~ "Page 1"
-      assert message =~ "runs JavaScript or acts on form fields"
-      assert Editor.page_count!(editor) == 2
-      refute Editor.modified?(editor)
-    end
-
-    test "refuses a tagged page into a tagged document, changing nothing" do
-      for incoming <- [
-            @actualtext_pdf,
-            @merge_tagged_xobject_pdf,
-            @merge_tagged_xobject_plural_pdf
-          ] do
-        editor = Editor.open!(@structured_pdf)
-        on_exit(fn -> Editor.close(editor) end)
-        count = Editor.page_count!(editor)
-
-        assert {:error, %Error{reason: :unsupported, message: message}} =
-                 Editor.merge(editor, incoming)
-
-        assert message =~ "structure"
-        assert Editor.page_count!(editor) == count
-        refute Editor.modified?(editor)
-      end
-    end
-
-    test "merges a tagged page into an untagged document" do
-      editor = Editor.open!(@fonts_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      editor
-      |> Editor.merge!(@actualtext_pdf)
-      |> Editor.merge!(@merge_tagged_xobject_pdf)
-
-      assert Editor.page_count!(editor) == 4
     end
 
     test "keeps this document's form fields and a pending value" do
@@ -1921,109 +1934,6 @@ defmodule PdfElixide.EditorTest do
       assert written |> Enum.map(&Document.Page.rotation!/1) |> Enum.take(length(own)) == own
     end
 
-    test "keeps the editor's declared version when merging a newer document" do
-      editor = Editor.open!(@fonts_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-      assert Editor.version(editor) == {1, 3}
-
-      Editor.merge!(editor, @structured_pdf)
-
-      assert Editor.version(editor) == {1, 3}
-      assert "%PDF-1.3" <> _ = Editor.to_binary!(editor)
-    end
-
-    test "refuses a named destination or thread given indirectly, changing nothing" do
-      editor = Editor.open!(@valid_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.merge(editor, @merge_indirect_destinations_pdf)
-
-      assert message =~ "Page 1"
-      assert Editor.page_count!(editor) == 3
-      refute Editor.modified?(editor)
-    end
-
-    test "merges a document once its annotations are flattened" do
-      flattened =
-        @flatten_pdf
-        |> Editor.open!()
-        |> Editor.flatten_annotations!()
-        |> Form.flatten!()
-        |> Editor.to_binary!()
-
-      editor = Editor.open!(@fonts_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert {:ok, ^editor} = Editor.merge_binary(editor, flattened)
-      assert Editor.page_count!(editor) == 4
-    end
-
-    # `sample.pdf` declares its font on the `/Pages` node, not on each page.
-    test "refuses a document whose pages inherit their resources" do
-      editor = Editor.open!(@fonts_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.merge(editor, @valid_pdf)
-
-      assert message =~ "resources"
-      assert Editor.page_count!(editor) == 2
-    end
-
-    # `degenerate_box.pdf`'s pages declare no resources; `sample.pdf`'s root
-    # declares a font.
-    test "refuses a page that would take this document's resources" do
-      editor = Editor.open!(@valid_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.merge(editor, @degenerate_box_pdf)
-
-      assert message =~ "Page 0"
-      assert message =~ "resources of its own"
-      assert Editor.page_count!(editor) == 3
-      refute Editor.modified?(editor)
-    end
-
-    test "a refused merge leaves an unmodified editor with an information dictionary unmodified" do
-      bytes = @valid_pdf |> Editor.open!() |> Editor.set_title!("Kept") |> Editor.to_binary!()
-      editor = Editor.from_binary!(bytes)
-      on_exit(fn -> Editor.close(editor) end)
-      refute Editor.modified?(editor)
-
-      assert {:error, %Error{reason: :unsupported}} = Editor.merge(editor, @degenerate_box_pdf)
-      refute Editor.modified?(editor)
-
-      Editor.merge!(editor, @fonts_pdf)
-      assert Editor.metadata!(editor).title == "Kept"
-    end
-
-    test "a refused merge leaves an editor unmodified after a full write carried an attachment" do
-      editor = Editor.open!(@valid_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-      editor |> Editor.embed_file!("data.csv", "a,b\n") |> Editor.to_binary!()
-      refute Editor.modified?(editor)
-
-      assert {:error, %Error{reason: :unsupported}} = Editor.merge(editor, @degenerate_box_pdf)
-      refute Editor.modified?(editor)
-
-      Editor.merge!(editor, @fonts_pdf)
-      assert [%EmbeddedFile{name: "data.csv"}] = Editor.embedded_files!(editor)
-    end
-
-    test "a refused merge leaves the flatten warnings alone" do
-      editor = Editor.open!(@flatten_root_resources_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-      Form.flatten!(editor)
-
-      assert {:error, %Error{reason: :unsupported}} = Editor.merge(editor, @degenerate_box_pdf)
-      assert Editor.flatten_warnings!(editor) == []
-
-      Editor.to_binary!(editor)
-      assert [_] = Editor.flatten_warnings!(editor)
-    end
-
     test "merges a page without resources where this document declares none" do
       editor = Editor.open!(@structured_pdf)
       on_exit(fn -> Editor.close(editor) end)
@@ -2045,37 +1955,6 @@ defmodule PdfElixide.EditorTest do
       assert {:error, %Error{reason: :unsupported}} = Editor.merge(editor, @fonts_pdf)
     end
 
-    test "refuses an editor with a queued redaction region, keeping it queued" do
-      editor = Editor.open!(@redact_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-      Editor.add_redaction!(editor, 1, %Rect{x: 95.0, y: 695.0, width: 155.0, height: 30.0})
-
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.merge(editor, @fonts_pdf)
-
-      assert message =~ "apply_redactions"
-      assert Editor.redaction_count!(editor, 1) == 1
-      assert Editor.page_count!(editor) == 2
-
-      assert %{glyphs_removed: removed} = Editor.apply_redactions!(editor)
-      assert removed > 0
-      Editor.merge!(editor, @fonts_pdf)
-      assert page_text(editor, 1) == ""
-    end
-
-    # Page 0 carries `/Redact` annotations, so the mark is a pending redaction.
-    test "refuses an editor with a page marked for redaction" do
-      editor = Editor.open!(@redact_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-      Editor.mark_redactions!(editor, 0)
-
-      assert {:error, %Error{reason: :unsupported}} = Editor.merge(editor, @fonts_pdf)
-      assert Editor.marked_for_redaction?(editor, 0)
-
-      editor |> Editor.unmark_redactions!(0) |> Editor.merge!(@fonts_pdf)
-      assert Editor.page_count!(editor) == 4
-    end
-
     # Page 0 is redacted before page 1's undefined font fails the pass.
     test "refuses an editor whose destructive pass failed partway" do
       editor = Editor.open!(@redact_partial_pdf)
@@ -2086,38 +1965,8 @@ defmodule PdfElixide.EditorTest do
       assert {:error, %Error{reason: :unsupported, message: message}} =
                Editor.merge(editor, @fonts_pdf)
 
-      assert message =~ "reopen the source"
+      assert message =~ "redaction"
       assert Editor.page_count!(editor) == 2
-      assert Editor.marked_for_redaction?(editor, 1)
-    end
-
-    test "refuses an editor with a region queued after a destructive pass" do
-      editor = Editor.open!(@redact_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-      Editor.add_redaction!(editor, 1, %Rect{x: 95.0, y: 695.0, width: 155.0, height: 30.0})
-      Editor.apply_redactions!(editor)
-      Editor.add_redaction!(editor, 0, %Rect{x: 0.0, y: 0.0, width: 10.0, height: 10.0})
-      count = Editor.redaction_count!(editor, 0)
-
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.merge(editor, @fonts_pdf)
-
-      assert message =~ "to_binary"
-      assert Editor.redaction_count!(editor, 0) == count
-      assert Editor.page_count!(editor) == 2
-    end
-
-    test "refuses an editor with a page marked after a destructive pass" do
-      editor = Editor.open!(@redact_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-      Editor.add_redaction!(editor, 1, %Rect{x: 95.0, y: 695.0, width: 155.0, height: 30.0})
-      Editor.apply_redactions!(editor)
-      Editor.mark_redactions!(editor, 0)
-
-      assert {:error, %Error{reason: :unsupported}} = Editor.merge(editor, @fonts_pdf)
-
-      editor |> Editor.unmark_redactions!(0) |> Editor.merge!(@fonts_pdf)
-      assert Editor.page_count!(editor) == 4
     end
 
     test "merging a document with no pages changes nothing" do
@@ -2138,34 +1987,11 @@ defmodule PdfElixide.EditorTest do
       assert Editor.page_count!(editor) == 0
     end
 
-    test "merging a document with no pages succeeds where a rewrite would be refused" do
-      editor = Editor.open!(@encrypted_cleartext_metadata_pdf, password: "secret")
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert {:ok, ^editor} = Editor.merge(editor, @no_pages_pdf)
-      refute Editor.modified?(editor)
-    end
-
     test "returns :encrypted for a document that needs a password" do
       editor = Editor.open!(@valid_pdf)
       on_exit(fn -> Editor.close(editor) end)
 
       assert {:error, %Error{reason: :encrypted}} = Editor.merge(editor, @encrypted_pdf)
-    end
-
-    test "returns :encrypted for a document that opens without a password, changing nothing" do
-      editor = Editor.open!(@valid_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert {:error, %Error{reason: :encrypted}} =
-               Editor.merge(editor, @encrypted_owner_only_pdf)
-
-      assert Editor.page_count!(editor) == 3
-      refute Editor.modified?(editor)
-
-      plain = @encrypted_owner_only_pdf |> Editor.open!() |> Editor.to_binary!()
-      Editor.merge_binary!(editor, plain)
-      assert merged_texts(editor) == source_texts(@valid_pdf) ++ source_texts(@fonts_pdf)
     end
 
     test "returns :invalid_pdf for bytes that are not a PDF or a page tree it cannot walk" do
@@ -2177,16 +2003,6 @@ defmodule PdfElixide.EditorTest do
 
       assert {:error, %Error{reason: :invalid_pdf}} = Editor.merge(editor, @broken_page_pdf)
       assert Editor.page_count!(editor) == 3
-    end
-
-    test "refuses an editor whose unencrypted metadata a rewrite would drop" do
-      editor = Editor.open!(@encrypted_cleartext_metadata_pdf, password: "secret")
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.merge(editor, @fonts_pdf)
-
-      assert message =~ "metadata"
     end
 
     @tag :tmp_dir
@@ -2544,11 +2360,11 @@ defmodule PdfElixide.EditorTest do
       assert %Rect{width: 300.0, height: 500.0} = Editor.media_box!(editor, 2)
     end
 
-    test "reports a page with no /MediaBox above it as :invalid_pdf, not Letter" do
+    test "reports a page with no /MediaBox above it as US Letter" do
       editor = Editor.open!(@media_box_pdf)
       on_exit(fn -> Editor.close(editor) end)
 
-      assert {:error, %Error{reason: :invalid_pdf}} = Editor.media_box(editor, 5)
+      assert Editor.media_box!(editor, 5) == %Rect{x: 0.0, y: 0.0, width: 612.0, height: 792.0}
     end
 
     test "reflects a pending box before any save" do
@@ -3017,19 +2833,14 @@ defmodule PdfElixide.EditorTest do
     end
 
     # The fixture's `/Contents` refers to an array object rather than a stream.
-    test "returns {:error, :unsupported} for a page whose content streams are an indirect array" do
+    test "covers a page whose content streams are an indirect array" do
       editor = Editor.open!(@indirect_contents_pdf)
       on_exit(fn -> Editor.close(editor) end)
 
-      plain = Document.from_binary!(Editor.to_binary!(editor))
-      on_exit(fn -> Document.close(plain) end)
-      assert Document.text!(plain, 0) =~ "Indirect"
+      Editor.erase_region!(editor, 0, @erase_rect)
 
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.erase_region(editor, 0, @erase_rect)
-
-      assert message =~ "indirect array"
-      refute Editor.modified?(editor)
+      assert [{text, [{@erase_rect, _white}]} | _] = saved_whiteouts(editor)
+      assert text =~ "Indirect"
     end
 
     test "raises for a negative page index" do
@@ -3207,9 +3018,7 @@ defmodule PdfElixide.EditorTest do
   end
 
   @redact_rect %Rect{x: 95.0, y: 695.0, width: 105.0, height: 30.0}
-  @quad_rect %Rect{x: 300.0, y: 400.0, width: 100.0, height: 100.0}
   @red %PdfElixide.Color.RGB{r: 1.0, g: 0.0, b: 0.0}
-  @black %PdfElixide.Color.RGB{r: 0.0, g: 0.0, b: 0.0}
 
   defp page_text(editor, index) do
     doc = written(editor)
@@ -3238,38 +3047,8 @@ defmodule PdfElixide.EditorTest do
       rects = doc |> Document.rects!(0) |> Enum.map(&{&1.bbox, &1.fill_color})
       Document.close(doc)
 
-      # The second annotation declares no /IC, so it falls back to black.
-      assert rects == [{@redact_rect, @red}, {@quad_rect, @black}]
-    end
-
-    test "leaves the covered text extractable" do
-      editor = Editor.open!(@redact_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      Editor.mark_redactions!(editor, 0)
-
-      assert page_text(editor, 0) == "Secret\n\n\nKept"
-    end
-
-    test "removes every annotation from the page, not only the redactions" do
-      editor = Editor.open!(@redact_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      doc = Document.open!(@redact_pdf)
-
-      assert doc |> Document.annotations!(0) |> Enum.map(& &1.subtype) == [
-               :redact,
-               :redact,
-               :link
-             ]
-
-      Document.close(doc)
-
-      Editor.mark_redactions!(editor, 0)
-
-      written = written(editor)
-      assert Document.annotations!(written, 0) == []
-      Document.close(written)
+      # The second annotation declares no /IC, so nothing is drawn there.
+      assert rects == [{@redact_rect, @red}]
     end
 
     test "leaves an unmarked page alone" do
@@ -3304,44 +3083,11 @@ defmodule PdfElixide.EditorTest do
       assert {:error, %Error{reason: :closed}} = Editor.mark_redactions(editor, 0)
     end
 
-    test "returns {:error, :unsupported} for an indirect content array it would splice" do
-      editor = Editor.open!(@redact_indirect_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      # The control: the page must still read, or the refusal proves nothing.
-      plain = Document.open!(@redact_indirect_pdf)
-      assert Document.text!(plain, 0) =~ "Indirect"
-      Document.close(plain)
-
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.mark_redactions(editor, 0)
-
-      assert message =~ "indirect array"
-      refute Editor.modified?(editor)
-    end
-
     test "allows an indirect content array on a page with no redaction annotations" do
       editor = Editor.open!(@indirect_contents_pdf)
       on_exit(fn -> Editor.close(editor) end)
 
       assert {:ok, ^editor} = Editor.mark_redactions(editor, 0)
-    end
-
-    # The annotation is what puts the page in the destructive set with a region
-    # to apply, so the mark refuses every indirect /Contents the pass cannot
-    # decode, not only the array the cosmetic splice would nest.
-    test "returns {:error, :unsupported} for an indirect /Contents that is not a stream" do
-      editor = Editor.open!(@redact_unreadable_annotated_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.mark_redactions(editor, 0)
-
-      assert message =~ "not a content stream"
-      refute Editor.modified?(editor)
-
-      # The refused call queued nothing, so a pass has nothing to apply.
-      assert {:ok, %PdfElixide.RedactionReport{regions: 0}} = Editor.apply_redactions(editor)
     end
 
     # A page carrying no redaction annotation produces no overlay and contributes
@@ -3376,14 +3122,6 @@ defmodule PdfElixide.EditorTest do
 
       assert Editor.marked_for_redaction?(editor, 0)
     end
-
-    test "refuses every page when one would splice an indirect content array" do
-      editor = Editor.open!(@redact_indirect_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert {:error, %Error{reason: :unsupported}} = Editor.mark_redactions(editor)
-      refute Editor.modified?(editor)
-    end
   end
 
   describe "unmark_redactions/2" do
@@ -3406,16 +3144,14 @@ defmodule PdfElixide.EditorTest do
       refute Editor.modified?(editor)
     end
 
-    test "does not withdraw a region added with add_redaction/3" do
+    test "refuses a page with a region added with add_redaction/3" do
       editor = Editor.open!(@redact_pdf)
       on_exit(fn -> Editor.close(editor) end)
+      Editor.add_redaction!(editor, 1, %Rect{x: 95.0, y: 695.0, width: 155.0, height: 30.0})
 
-      editor
-      |> Editor.add_redaction!(1, %Rect{x: 95.0, y: 695.0, width: 155.0, height: 30.0})
-      |> Editor.unmark_redactions!(1)
+      assert {:error, %Error{reason: :unsupported}} = Editor.unmark_redactions(editor, 1)
 
-      assert %{glyphs_removed: removed} = Editor.apply_redactions!(editor)
-      assert removed > 0
+      assert Editor.marked_for_redaction?(editor, 1)
       assert page_text(editor, 1) == ""
     end
 
@@ -3465,13 +3201,12 @@ defmodule PdfElixide.EditorTest do
   end
 
   describe "redaction_count/2" do
-    test "counts one region per redaction annotation, quadrilaterals included" do
+    test "counts one region per quadrilateral of each redaction annotation" do
       editor = Editor.open!(@redact_pdf)
       on_exit(fn -> Editor.close(editor) end)
 
-      # The second annotation declares two /QuadPoints quads and still counts
-      # once.
-      assert Editor.redaction_count!(editor, 0) == 2
+      # The second annotation declares two /QuadPoints quads.
+      assert Editor.redaction_count!(editor, 0) == 3
       assert Editor.redaction_count!(editor, 1) == 0
     end
 
@@ -3499,18 +3234,6 @@ defmodule PdfElixide.EditorTest do
 
       assert {:ok, ^editor} = Editor.add_redaction(editor, 1, @redact_rect)
       assert Editor.modified?(editor)
-    end
-
-    test "changes nothing without a destructive apply" do
-      editor = Editor.open!(@redact_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      Editor.add_redaction!(editor, 1, @redact_rect, @red)
-
-      doc = written(editor)
-      assert Document.rects!(doc, 1) == []
-      assert String.trim(Document.text!(doc, 1)) == "Second"
-      Document.close(doc)
     end
 
     test "normalizes reversed corners" do
@@ -3565,59 +3288,6 @@ defmodule PdfElixide.EditorTest do
                Editor.add_redaction(editor, 2, @redact_rect)
     end
 
-    test "marks the page, so a write paints its own redaction annotations" do
-      editor = Editor.open!(@redact_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      # Page 0 carries `/Redact` annotations; page 1 carries none.
-      Editor.add_redaction!(editor, 0, @quad_rect, @red)
-
-      assert Editor.marked_for_redaction?(editor, 0)
-
-      doc = written(editor)
-      # The page's own annotation rectangles, not the queued one.
-      assert doc |> Document.rects!(0) |> Enum.map(& &1.bbox) == [@redact_rect, @quad_rect]
-      assert Document.annotations!(doc, 0) == []
-      Document.close(doc)
-    end
-
-    test "returns {:error, :unsupported} for an indirect content array it would splice" do
-      editor = Editor.open!(@redact_indirect_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.add_redaction(editor, 0, @redact_rect)
-
-      assert message =~ "indirect array"
-      refute Editor.modified?(editor)
-    end
-
-    # Stricter than the mark, which `mark_redactions/2` still allows on this
-    # fixture, because a region cannot be withdrawn once added.
-    test "returns {:error, :unsupported} for an indirect content array with no annotations" do
-      editor = Editor.open!(@indirect_contents_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.add_redaction(editor, 0, @redact_rect)
-
-      assert message =~ "indirect array"
-      refute Editor.modified?(editor)
-    end
-
-    # An array is not the only /Contents the pass cannot decode: the entry is
-    # matched unresolved, so every indirect non-stream object fails.
-    test "returns {:error, :unsupported} for an indirect /Contents that is not a stream" do
-      editor = Editor.open!(@redact_unreadable_contents_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.add_redaction(editor, 0, @redact_rect)
-
-      assert message =~ "not a content stream"
-      refute Editor.modified?(editor)
-    end
-
     test "raises for a fill component outside 0.0..1.0" do
       editor = Editor.open!(@redact_pdf)
       on_exit(fn -> Editor.close(editor) end)
@@ -3636,6 +3306,23 @@ defmodule PdfElixide.EditorTest do
   end
 
   describe "apply_redactions/1,2" do
+    # The written bytes, followed by every compressed stream in the clear.
+    defp inflated(bytes) do
+      for [stream] <- Regex.scan(~r/stream\r?\n(.*?)endstream/s, bytes, capture: :all_but_first),
+          into: bytes do
+        z = :zlib.open()
+        :ok = :zlib.inflateInit(z)
+
+        try do
+          z |> :zlib.inflate(stream) |> IO.iodata_to_binary()
+        rescue
+          ErlangError -> ""
+        after
+          :zlib.close(z)
+        end
+      end
+    end
+
     test "removes the covered text from the written bytes and keeps the rest" do
       editor = Editor.open!(@redact_pdf)
       on_exit(fn -> Editor.close(editor) end)
@@ -3643,7 +3330,7 @@ defmodule PdfElixide.EditorTest do
       Editor.mark_redactions!(editor, 0)
 
       assert %PdfElixide.RedactionReport{
-               regions: 2,
+               regions: 3,
                glyphs_removed: removed,
                bytes_removed: bytes
              } =
@@ -3661,9 +3348,8 @@ defmodule PdfElixide.EditorTest do
       Document.close(doc)
     end
 
-    # Page 0 carries a `/Link` beside its two `/Redact` annotations, so the wipe
-    # is visible as more than the redactions disappearing.
-    test "removes every annotation from a page it redacted" do
+    # Page 0 carries a `/Link` beside its two `/Redact` annotations.
+    test "removes the redaction annotations and keeps the rest of the page's" do
       editor = Editor.open!(@redact_pdf)
       on_exit(fn -> Editor.close(editor) end)
 
@@ -3671,23 +3357,182 @@ defmodule PdfElixide.EditorTest do
       Editor.apply_redactions!(editor)
 
       doc = written(editor)
-      assert Document.annotations!(doc, 0) == []
+      assert [%{subtype: :link}] = Document.annotations!(doc, 0)
       Document.close(doc)
     end
 
-    test "does nothing when no page is marked or queued" do
+    test "refuses a region added after the pass" do
+      editor = Editor.open!(@redact_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+      Editor.mark_redactions!(editor, 0)
+      Editor.apply_redactions!(editor)
+
+      assert {:error, %Error{reason: :unsupported}} =
+               Editor.add_redaction(editor, 1, @redact_rect)
+
+      assert page_text(editor, 1) == "Second"
+    end
+
+    test "applies the redaction annotations of pages nobody marked" do
       editor = Editor.open!(@redact_pdf)
       on_exit(fn -> Editor.close(editor) end)
 
-      # A /Redact annotation is not a mark: without one of the two the pass has
-      # an empty page set and the report is all zeros.
+      assert %{regions: 3, glyphs_removed: removed} = Editor.apply_redactions!(editor)
+
+      assert removed > 0
+      assert page_text(editor, 0) == "Kept"
+    end
+
+    test "removes text from an encrypted document" do
+      path = Path.join(@fixtures, "encrypted_array_contents.pdf")
+      editor = Editor.open!(path, password: "secret")
+      on_exit(fn -> Editor.close(editor) end)
+
+      assert editor |> Editor.to_binary!() |> Document.from_binary!() |> Document.text!(0) =~
+               ~r/\w/
+
+      Editor.add_redaction!(editor, 0, %Rect{x: 0.0, y: 0.0, width: 612.0, height: 792.0})
+
+      assert %{glyphs_removed: removed} = Editor.apply_redactions!(editor)
+      assert removed > 0
+      assert page_text(editor, 0) == ""
+    end
+
+    # A second pass rebuilds the page from the source, hidden layers included.
+    test "is refused once a write has carried redactions out" do
+      for write <- [&Editor.to_binary!/1, &Editor.extract_pages!(&1, [0])] do
+        editor = Editor.open!(@render_layers_pdf)
+        on_exit(fn -> Editor.close(editor) end)
+        region = %Rect{x: 1.0, y: 1.0, width: 2.0, height: 2.0}
+        Editor.add_redaction!(editor, 0, region)
+        write.(editor)
+
+        assert {:error, %Error{reason: :unsupported}} =
+                 Editor.apply_redactions(editor, strip_hidden_layers: false)
+
+        assert {:error, %Error{reason: :unsupported}} = Editor.add_redaction(editor, 0, region)
+
+        for _ <- 1..2 do
+          bytes = Editor.to_binary!(editor, compress: false)
+          assert bytes =~ "(Shown)"
+          refute bytes =~ "(Hidden)"
+        end
+      end
+    end
+
+    test "still runs after a write that redacted nothing" do
+      editor = Editor.open!(@redact_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+      Editor.to_binary!(editor)
+      Editor.mark_redactions!(editor, 0)
+      Editor.extract_pages!(editor, [1])
+
+      assert {:ok, %{glyphs_removed: removed}} = Editor.apply_redactions(editor)
+      assert removed > 0
+    end
+
+    # The bar sits inside the padded region but outside the default one.
+    test "a refusal is not retried with other options by a write" do
+      region = %Rect{x: 100.0, y: 690.0, width: 80.0, height: 30.0}
+
+      pdf =
+        RawPdf.page(
+          "BT /F1 16 Tf 104 700 Td (RED) Tj 90 0 Td (SECRET) Tj ET 190 690 10 5 re f",
+          "",
+          "",
+          []
+        )
+
+      refused = fn options ->
+        editor = Editor.from_binary!(pdf)
+        on_exit(fn -> Editor.close(editor) end)
+        Editor.add_redaction!(editor, 0, region)
+        assert {:error, %Error{reason: :unsupported}} = Editor.apply_redactions(editor, options)
+        editor
+      end
+
+      for write <- [
+            &Editor.to_binary/1,
+            &Editor.save(&1, Path.join(System.tmp_dir!(), "refused-redaction.pdf")),
+            &Editor.extract_pages(&1, [0]),
+            &Editor.extract_page_ranges(&1, [0..0]),
+            &Editor.merge(&1, @valid_pdf),
+            &PdfElixide.Compliance.convert(&1, :pdf_a_2b)
+          ] do
+        assert {:error, %Error{reason: :unsupported, message: message}} =
+                 write.(refused.(edge_padding: 35.0))
+
+        assert message =~ "apply_redactions failed"
+      end
+    end
+
+    test "leaves metadata, scripts and attachments alone" do
+      editor = Editor.open!(@sanitize_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+      before = {Editor.metadata!(editor), Editor.embedded_files!(editor)}
+
+      Editor.apply_redactions!(editor)
+      written = Editor.to_binary!(editor, compress: false)
+      doc = Document.from_binary!(written)
+
+      assert Document.metadata!(doc).title == elem(before, 0).title
+      assert Enum.map(Document.embedded_files!(doc), & &1.name) == ["note.txt"]
+      assert written =~ "app.alert"
+      assert {Editor.metadata!(editor), Editor.embedded_files!(editor)} == before
+    end
+
+    test "removes hidden layers from a redacted page unless told not to" do
+      corner = %Rect{x: 1.0, y: 1.0, width: 2.0, height: 2.0}
+
+      written = fn opts ->
+        editor = Editor.open!(@render_layers_pdf)
+        on_exit(fn -> Editor.close(editor) end)
+        editor |> Editor.add_redaction!(0, corner) |> Editor.apply_redactions!(opts)
+        Editor.to_binary!(editor, compress: false)
+      end
+
+      assert written.([]) =~ "(Shown)"
+      refute written.([]) =~ "(Hidden)"
+      assert written.(strip_hidden_layers: false) =~ "(Hidden)"
+    end
+
+    # The write gives a filled field an appearance and drops its widget at once.
+    test "leaves no trace of a value filled in on the same editor" do
+      page = %Rect{x: 0.0, y: 0.0, width: 612.0, height: 792.0}
+
+      filled = fn ->
+        editor = Editor.open!(@flatten_pdf)
+        on_exit(fn -> Editor.close(editor) end)
+        Form.put_value!(editor, "full_name", "FilledValue")
+      end
+
+      assert inflated(Editor.to_binary!(filled.())) =~ "FilledValue"
+
+      redacted = fn -> Editor.add_redaction!(filled.(), 0, page) end
+      applied = redacted.()
+      Editor.apply_redactions!(applied)
+
+      for bytes <- [
+            Editor.to_binary!(redacted.()),
+            Editor.to_binary!(applied),
+            Editor.extract_pages!(redacted.(), [0, 1]),
+            redacted.() |> Editor.merge!(@fonts_pdf) |> Editor.to_binary!(garbage_collect: false)
+          ] do
+        refute inflated(bytes) =~ "FilledValue"
+      end
+    end
+
+    test "does nothing to a document with no redactions" do
+      editor = Editor.open!(@valid_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
       assert Editor.apply_redactions!(editor) == %PdfElixide.RedactionReport{
                regions: 0,
                glyphs_removed: 0,
                bytes_removed: 0
              }
 
-      assert page_text(editor, 0) == "Secret\n\n\nKept"
+      assert page_text(editor, 0) == "Page One"
     end
 
     test "leaves the cleared area blank with draw_default_overlay: false" do
@@ -3723,7 +3568,7 @@ defmodule PdfElixide.EditorTest do
       # The message is not pinned: it does not tell an undefined font from a
       # composite one.
       assert {:error, %Error{reason: :unsupported}} = Editor.apply_redactions(editor)
-      assert page_text(editor, 0) == "Unknown"
+      assert {:error, %Error{reason: :unsupported}} = Editor.to_binary(editor)
     end
 
     test "raises for a negative :edge_padding" do
@@ -3792,32 +3637,30 @@ defmodule PdfElixide.EditorTest do
       assert {:error, %Error{reason: :unsupported}} = Editor.apply_redactions(editor)
     end
 
-    test "leaves the /ActualText of the glyphs it removed in the content stream" do
+    test "removes the /ActualText of the glyphs it removed" do
       editor = Editor.open!(@redact_actualtext_pdf)
       on_exit(fn -> Editor.close(editor) end)
+      source = File.read!(@redact_actualtext_pdf)
+      assert source =~ "PRIVATE SECRET"
 
       Editor.mark_redactions!(editor, 0)
       assert %{glyphs_removed: removed} = Editor.apply_redactions!(editor)
       assert removed > 0
 
-      written = Editor.to_binary!(editor)
-      assert :binary.match(written, "Shown") == :nomatch
-      assert :binary.match(written, "PRIVATE SECRET") != :nomatch
+      written = Editor.to_binary!(editor, compress: false)
+      refute written =~ "Shown"
+      refute written =~ "PRIVATE SECRET"
     end
 
-    test "leaves the pages before a refused one already redacted" do
+    test "a failed pass blocks every later write" do
       editor = Editor.open!(@redact_partial_pdf)
       on_exit(fn -> Editor.close(editor) end)
 
       Editor.mark_redactions!(editor)
 
       assert {:error, %Error{reason: :unsupported}} = Editor.apply_redactions(editor)
-
-      # Page 0 was committed before page 1 was refused.
-      doc = written(editor)
-      assert Document.text!(doc, 0) |> String.trim() == ""
-      assert Document.text!(doc, 1) |> String.trim() == "Late"
-      Document.close(doc)
+      assert {:error, %Error{reason: :unsupported}} = Editor.to_binary(editor)
+      assert {:error, %Error{reason: :unsupported}} = Editor.to_binary(editor, incremental: true)
     end
   end
 
@@ -3985,7 +3828,7 @@ defmodule PdfElixide.EditorTest do
 
       Editor.delete_page!(editor, 1)
 
-      assert refuses(editor, path) =~ "page deletions"
+      assert refuses(editor, path) =~ "removed or reordered pages"
     end
 
     @tag :tmp_dir
@@ -3995,9 +3838,7 @@ defmodule PdfElixide.EditorTest do
 
       Editor.keep_pages!(editor, [2, 0])
 
-      message = refuses(editor, path)
-      assert message =~ "page deletions"
-      assert message =~ "page moves"
+      assert refuses(editor, path) =~ "removed or reordered pages"
     end
 
     @tag :tmp_dir
@@ -4006,10 +3847,8 @@ defmodule PdfElixide.EditorTest do
       on_exit(fn -> Editor.close(editor) end)
 
       Editor.move_page!(editor, 0, 2)
-      message = refuses(editor, path)
 
-      assert message =~ "page moves"
-      refute message =~ "page deletions"
+      assert refuses(editor, path) =~ "removed or reordered pages"
     end
 
     @tag :tmp_dir
@@ -4024,15 +3863,13 @@ defmodule PdfElixide.EditorTest do
 
     # Deleting the last page leaves survivors' source and output indices equal.
     @tag :tmp_dir
-    test "refuses the deletion of the last page, and does not call it a move", %{path: path} do
+    test "refuses the deletion of the last page", %{path: path} do
       editor = Editor.open!(@valid_pdf)
       on_exit(fn -> Editor.close(editor) end)
 
       Editor.delete_page!(editor, 2)
-      message = refuses(editor, path)
 
-      assert message =~ "page deletions"
-      refute message =~ "page moves"
+      assert refuses(editor, path) =~ "removed or reordered pages"
     end
 
     @tag :tmp_dir
@@ -4042,7 +3879,7 @@ defmodule PdfElixide.EditorTest do
 
       Editor.set_rotation!(editor, 0, 90)
 
-      assert refuses(editor, path) =~ "page rotations"
+      assert refuses(editor, path) =~ "page rotation"
     end
 
     @tag :tmp_dir
@@ -4052,7 +3889,7 @@ defmodule PdfElixide.EditorTest do
 
       Editor.set_media_box!(editor, 0, %Rect{x: 0.0, y: 0.0, width: 100.0, height: 50.0})
 
-      assert refuses(editor, path) =~ "page media boxes"
+      assert refuses(editor, path) =~ "box changes"
     end
 
     @tag :tmp_dir
@@ -4062,7 +3899,7 @@ defmodule PdfElixide.EditorTest do
 
       Editor.crop_margins!(editor, left: 36.0, right: 36.0, top: 36.0, bottom: 36.0)
 
-      assert refuses(editor, path) =~ "page crop boxes"
+      assert refuses(editor, path) =~ "box changes"
     end
 
     @tag :tmp_dir
@@ -4071,7 +3908,7 @@ defmodule PdfElixide.EditorTest do
       on_exit(fn -> Editor.close(editor) end)
 
       Editor.erase_region!(editor, 0, %Rect{x: 0.0, y: 0.0, width: 100.0, height: 50.0})
-      assert refuses(editor, path) =~ "erased regions"
+      assert refuses(editor, path) =~ "whiteout regions"
 
       Editor.clear_erase_regions!(editor, 0)
       assert {:ok, ^editor} = Editor.save(editor, path, incremental: true)
@@ -4087,7 +3924,7 @@ defmodule PdfElixide.EditorTest do
 
       Editor.clear_erase_regions!(editor, 1)
 
-      assert refuses(editor, path) =~ "erased regions"
+      assert refuses(editor, path) =~ "whiteout regions"
     end
 
     @tag :tmp_dir
@@ -4096,7 +3933,7 @@ defmodule PdfElixide.EditorTest do
       on_exit(fn -> Editor.close(editor) end)
 
       Editor.mark_redactions!(editor, 0)
-      assert refuses(editor, path) =~ "redaction marks"
+      assert refuses(editor, path) =~ "redactions"
 
       Editor.unmark_redactions!(editor, 0)
       assert {:ok, ^editor} = Editor.save(editor, path, incremental: true)
@@ -4111,7 +3948,7 @@ defmodule PdfElixide.EditorTest do
       editor |> Editor.mark_redactions!(0) |> Editor.mark_redactions!(1)
       Editor.unmark_redactions!(editor, 1)
 
-      assert refuses(editor, path) =~ "redaction marks"
+      assert refuses(editor, path) =~ "redactions"
     end
 
     @tag :tmp_dir
@@ -4121,15 +3958,10 @@ defmodule PdfElixide.EditorTest do
 
       Editor.add_redaction!(editor, 0, %Rect{x: 0.0, y: 0.0, width: 100.0, height: 50.0})
 
-      message = refuses(editor, path)
-      assert message =~ "queued redaction regions"
-      assert message =~ "redaction marks"
+      assert refuses(editor, path) =~ "redactions"
 
-      Editor.unmark_redactions!(editor, 0)
-      message = refuses(editor, path)
-
-      assert message =~ "queued redaction regions"
-      refute message =~ "redaction marks"
+      assert {:error, %Error{reason: :unsupported}} = Editor.unmark_redactions(editor, 0)
+      assert refuses(editor, path) =~ "redactions"
     end
 
     @tag :tmp_dir
@@ -4139,7 +3971,7 @@ defmodule PdfElixide.EditorTest do
 
       Editor.flatten_annotations!(editor)
 
-      assert refuses(editor, path) =~ "annotation flatten marks"
+      assert refuses(editor, path) =~ "flattening"
     end
 
     @tag :tmp_dir
@@ -4149,7 +3981,7 @@ defmodule PdfElixide.EditorTest do
 
       Form.flatten!(editor)
 
-      assert refuses(editor, path) =~ "form flatten marks"
+      assert refuses(editor, path) =~ "removing the form"
     end
 
     @tag :tmp_dir
@@ -4159,7 +3991,7 @@ defmodule PdfElixide.EditorTest do
 
       Editor.flatten_annotations!(editor, 0)
 
-      assert refuses(editor, path) =~ "annotation flatten marks"
+      assert refuses(editor, path) =~ "flattening"
     end
 
     @tag :tmp_dir
@@ -4169,7 +4001,7 @@ defmodule PdfElixide.EditorTest do
 
       Form.flatten!(editor, 0)
 
-      assert refuses(editor, path) =~ "form flatten marks"
+      assert refuses(editor, path) =~ "flattening"
     end
 
     @tag :tmp_dir
@@ -4179,7 +4011,7 @@ defmodule PdfElixide.EditorTest do
 
       Editor.mark_redactions!(editor)
 
-      assert refuses(editor, path) =~ "redaction marks"
+      assert refuses(editor, path) =~ "redactions"
     end
 
     # With no pages to mark, only the AcroForm flag records this flatten.
@@ -4190,7 +4022,7 @@ defmodule PdfElixide.EditorTest do
 
       Form.flatten!(editor)
 
-      assert refuses(editor, path) =~ "form flatten marks"
+      assert refuses(editor, path) =~ "removing the form"
     end
 
     @tag :tmp_dir
@@ -4200,7 +4032,7 @@ defmodule PdfElixide.EditorTest do
 
       Editor.embed_file!(editor, "data.csv", "a,b\n")
 
-      assert refuses(editor, path) =~ "attachments"
+      assert refuses(editor, path) =~ "embedded files"
     end
 
     @tag :tmp_dir
@@ -4215,9 +4047,9 @@ defmodule PdfElixide.EditorTest do
 
       message = refuses(editor, path)
 
-      assert message =~ "page deletions"
-      assert message =~ "page rotations"
-      assert message =~ "attachments"
+      assert message =~ "removed or reordered pages"
+      assert message =~ "page rotation"
+      assert message =~ "embedded files"
     end
 
     @tag :tmp_dir
@@ -4228,7 +4060,7 @@ defmodule PdfElixide.EditorTest do
       Editor.delete_page!(editor, 1)
       Editor.save!(editor, Path.join(tmp_dir, "full.pdf"))
 
-      assert refuses(editor, path) =~ "page deletions"
+      assert refuses(editor, path) =~ "removed or reordered pages"
     end
 
     @tag :tmp_dir
@@ -4242,17 +4074,20 @@ defmodule PdfElixide.EditorTest do
       Editor.embed_file!(editor, "data.csv", "a,b\n")
       Editor.save!(editor, Path.join(tmp_dir, "full.pdf"))
 
-      assert refuses(editor, path) =~ "attachments"
+      assert refuses(editor, path) =~ "embedded files"
     end
 
     @tag :tmp_dir
-    test "to_binary/2 still raises" do
+    test "to_binary/2 refuses it too" do
       editor = Editor.open!(@valid_pdf)
       on_exit(fn -> Editor.close(editor) end)
 
       Editor.delete_page!(editor, 1)
 
-      assert_raise ArgumentError, fn -> Editor.to_binary(editor, incremental: true) end
+      assert {:error, %Error{reason: :unsupported, message: message}} =
+               Editor.to_binary(editor, incremental: true)
+
+      assert message =~ "removed or reordered pages"
     end
 
     @tag :tmp_dir
@@ -4279,33 +4114,16 @@ defmodule PdfElixide.EditorTest do
     end
 
     @tag :tmp_dir
-    test "refuses a binary-sourced editor holding nothing at all", %{path: path} do
-      editor = Editor.from_binary!(File.read!(@valid_pdf))
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert refuses(editor, path) =~ "built from a binary"
-    end
-
-    @tag :tmp_dir
-    test "refuses a binary-sourced editor after a form fill", %{path: path} do
-      editor = Editor.from_binary!(File.read!(@form_pdf))
+    test "a binary-sourced editor saves incrementally too", %{path: path} do
+      source = File.read!(@form_pdf)
+      editor = Editor.from_binary!(source)
       on_exit(fn -> Editor.close(editor) end)
 
       Form.put_value!(editor, "full_name", "Ada")
+      Editor.save!(editor, path, incremental: true)
 
-      assert refuses(editor, path) =~ "built from a binary"
-    end
-
-    @tag :tmp_dir
-    test "names the missing source rather than the pending edits", %{path: path} do
-      editor = Editor.from_binary!(File.read!(@valid_pdf))
-      on_exit(fn -> Editor.close(editor) end)
-
-      Editor.delete_page!(editor, 1)
-      message = refuses(editor, path)
-
-      assert message =~ "built from a binary"
-      refute message =~ "page deletions"
+      assert String.starts_with?(File.read!(path), source)
+      assert "Ada" == path |> Document.open!() |> Form.value!("full_name")
     end
 
     @tag :tmp_dir
@@ -4361,21 +4179,6 @@ defmodule PdfElixide.EditorTest do
     end
 
     @tag :tmp_dir
-    test "outranks the binary-source refusal", %{tmp_dir: tmp_dir} do
-      editor = Editor.from_binary!(File.read!(@redact_pdf))
-      on_exit(fn -> Editor.close(editor) end)
-
-      Editor.mark_redactions!(editor, 0)
-      Editor.apply_redactions!(editor)
-
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.save(editor, Path.join(tmp_dir, "incremental.pdf"), incremental: true)
-
-      assert message =~ "destructive redaction"
-      refute message =~ "built from a binary"
-    end
-
-    @tag :tmp_dir
     test "refuses it after a sanitization too", %{tmp_dir: tmp_dir} do
       editor = Editor.open!(@sanitize_pdf)
       on_exit(fn -> Editor.close(editor) end)
@@ -4401,68 +4204,28 @@ defmodule PdfElixide.EditorTest do
 
       assert message =~ "incremental"
     end
-
-    @tag :tmp_dir
-    test "refuses a bare mark on different grounds", %{tmp_dir: tmp_dir} do
-      editor = Editor.open!(@redact_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      Editor.mark_redactions!(editor, 0)
-      path = Path.join(tmp_dir, "marked.pdf")
-
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.save(editor, path, incremental: true)
-
-      assert message =~ "redaction marks"
-      refute message =~ "destructive redaction"
-      refute File.exists?(path)
-    end
   end
 
+  # `Q` restores the text state, so a region measured with the state the block
+  # left behind would miss the glyphs it covers.
   describe "a page whose text state a q/Q restores" do
-    # Only the tail of the word: at the 24pt it is drawn in, the region covers
-    # the last letters; at the 1pt a q/Q left behind, the whole run collapses to
-    # the origin and misses it.
+    # Only the tail of the word at the 24pt it is drawn in.
     @qq_tail %PdfElixide.Geometry.Rect{x: 145.0, y: 695.0, width: 40.0, height: 35.0}
 
-    test "is refused rather than measured with the discarded state" do
-      editor = Editor.open!(@redact_qq_text_state_pdf)
-      on_exit(fn -> Editor.close(editor) end)
+    test "loses the letters a region covers" do
+      for {page, removed, left} <- [{0, 3, "Sec"}, {1, 4, "Con"}] do
+        editor = Editor.open!(@redact_qq_text_state_pdf)
+        on_exit(fn -> Editor.close(editor) end)
 
-      Editor.add_redaction!(editor, 0, @qq_tail)
+        Editor.add_redaction!(editor, page, @qq_tail)
 
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.apply_redactions(editor)
-
-      assert message =~ "Page 0"
-      assert message =~ "q/Q"
-
-      # Nothing was armed, so the refusal is repeatable and reports the same
-      # reason rather than the one-pass rule.
-      assert {:error, %Error{reason: :unsupported, message: ^message}} =
-               Editor.apply_redactions(editor)
-
-      assert page_text(editor, 0) == "Secret"
+        assert %{glyphs_removed: ^removed} = Editor.apply_redactions!(editor)
+        assert page_text(editor, page) == left
+      end
     end
 
-    test "a page re-setting the font after the restore is measured and applied" do
-      editor = Editor.open!(@redact_qq_text_state_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      # Page 1 carries the same q/Q and a `Tf` after it, so its two readings
-      # agree and it is not refused with page 0.
-      Editor.add_redaction!(editor, 1, @qq_tail)
-
-      assert {:ok, %PdfElixide.RedactionReport{glyphs_removed: 4}} =
-               Editor.apply_redactions(editor)
-
-      assert page_text(editor, 1) == "Con"
-    end
-
-    test "is refused when a discarded leading moves the line, TD's included" do
-      # Page 2 sets the leading with a `TD` inside the block and page 3 with a
-      # `TL`, then puts the parameters back in agreement — neither shows up as a
-      # parameter difference at the show, only as a position one.
+    # Page 2 sets the leading with a `TD` inside the block and page 3 with a `TL`.
+    test "loses a word whose line a restored leading places" do
       for {page, word} <- [{2, "Ledger"}, {3, "Baseline"}] do
         editor = Editor.open!(@redact_qq_text_state_pdf)
         on_exit(fn -> Editor.close(editor) end)
@@ -4471,60 +4234,11 @@ defmodule PdfElixide.EditorTest do
         on_exit(fn -> Document.close(source) end)
         [%{text: ^word} = shown] = Document.words!(source, page)
 
-        # The region a caller would queue: the word's own reported box.
         Editor.add_redaction!(editor, page, shown.bbox)
+        Editor.apply_redactions!(editor)
 
-        assert {:error, %Error{reason: :unsupported, message: message}} =
-                 Editor.apply_redactions(editor)
-
-        assert message =~ "Page #{page}"
+        assert page_text(editor, page) == ""
       end
-    end
-
-    test "an ordinary page is not refused" do
-      editor = Editor.open!(@redact_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      Editor.mark_redactions!(editor, 0)
-      assert {:ok, %PdfElixide.RedactionReport{}} = Editor.apply_redactions(editor)
-    end
-
-    test "a mark on such a page is still allowed, the cosmetic overlay measuring nothing" do
-      editor = Editor.open!(@redact_qq_text_state_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert {:ok, ^editor} = Editor.mark_redactions(editor, 0)
-    end
-
-    # The fixture carries no /Annots at all, so every page is marked with
-    # nothing to redact and the divergence is unreachable — the common shape
-    # under `mark_redactions/1`, which the guard must not refuse.
-    test "a marked page with no region to apply is not refused" do
-      editor = Editor.open!(@redact_qq_text_state_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      Editor.mark_redactions!(editor)
-
-      assert {:ok, %PdfElixide.RedactionReport{glyphs_removed: 0, regions: 0}} =
-               Editor.apply_redactions(editor)
-
-      # The pass really did reach the diverging page and decline to measure it,
-      # rather than the mark having gone missing.
-      assert Editor.marked_for_redaction?(editor, 0)
-      assert page_text(editor, 0) == "Secret"
-    end
-
-    test "a queued region on such a page is still refused" do
-      editor = Editor.open!(@redact_qq_text_state_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      Editor.mark_redactions!(editor)
-      Editor.add_redaction!(editor, 0, @qq_tail)
-
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.apply_redactions(editor)
-
-      assert message =~ "Page 0"
     end
   end
 
@@ -4569,15 +4283,40 @@ defmodule PdfElixide.EditorTest do
       assert byte_size(bytes) > 0
     end
 
-    test "allows it after a destructive redaction, which drops by id either way" do
+    test "is refused after a redaction, applied or pending, until it is withdrawn" do
+      for redact <- [
+            &tap(&1, fn editor -> Editor.apply_redactions!(editor) end),
+            &Editor.mark_redactions!(&1, 0),
+            &Editor.add_redaction!(&1, 0, %Rect{x: 1.0, y: 1.0, width: 5.0, height: 5.0})
+          ] do
+        editor = Editor.open!(@redact_pdf)
+        on_exit(fn -> Editor.close(editor) end)
+        redact.(editor)
+
+        assert {:error, %Error{reason: :unsupported}} =
+                 Editor.to_binary(editor, garbage_collect: false)
+      end
+
       editor = Editor.open!(@redact_pdf)
       on_exit(fn -> Editor.close(editor) end)
+      editor |> Editor.mark_redactions!(0) |> Editor.unmark_redactions!(0)
 
-      Editor.mark_redactions!(editor, 0)
-      Editor.apply_redactions!(editor)
+      assert {:ok, _} = Editor.to_binary(editor, garbage_collect: false)
+    end
 
-      assert {:ok, bytes} = Editor.to_binary(editor, garbage_collect: false, compress: false)
-      assert :binary.match(bytes, "Secret") == :nomatch
+    test "stays refused when a write came before the unmarking" do
+      for write <- [&Editor.to_binary!/1, &Editor.extract_pages!(&1, [0])] do
+        editor = Editor.open!(@redact_pdf)
+        on_exit(fn -> Editor.close(editor) end)
+        Editor.mark_redactions!(editor, 0)
+        write.(editor)
+        Editor.unmark_redactions!(editor, 0)
+
+        assert {:error, %Error{reason: :unsupported}} =
+                 Editor.to_binary(editor, garbage_collect: false)
+
+        assert {:ok, _} = Editor.to_binary(editor)
+      end
     end
   end
 
@@ -4588,13 +4327,8 @@ defmodule PdfElixide.EditorTest do
 
       editor |> Editor.mark_redactions!(0) |> Editor.move_page!(0, 1)
 
-      doc = written(editor)
-      assert Document.rects!(doc, 0) == []
-
-      assert doc |> Document.rects!(1) |> Enum.map(&{&1.bbox, &1.fill_color}) ==
-               [{@redact_rect, @red}, {@quad_rect, @black}]
-
-      Document.close(doc)
+      assert page_text(editor, 0) == "Second"
+      assert page_text(editor, 1) == "Kept"
     end
   end
 
@@ -4607,15 +4341,16 @@ defmodule PdfElixide.EditorTest do
       assert Editor.modified?(editor)
     end
 
-    test "draws the annotation appearances into the page and removes them all" do
+    test "draws the annotation appearances into the page and removes the drawn ones" do
       editor = Editor.open!(@flatten_pdf)
 
       {:ok, flattened} = editor |> Editor.flatten_annotations!() |> Editor.to_binary()
       {:ok, doc} = Document.from_binary(flattened)
 
       assert Document.text!(doc, 0) =~ "FLATTENED"
-      # Widgets go with the rest, so the form fields lose their widgets too.
-      assert Document.annotations!(doc, 0) == []
+      # Widgets are the form's to flatten, and the square has no appearance.
+      assert doc |> Document.annotations!(0) |> Enum.map(& &1.subtype) ==
+               [:widget, :widget, :square]
     end
 
     # With no page to mark, only the bulk call can set the modified flag.
@@ -4643,8 +4378,11 @@ defmodule PdfElixide.EditorTest do
       {:ok, flattened} = editor |> Editor.flatten_annotations!(0) |> Editor.to_binary()
       {:ok, doc} = Document.from_binary(flattened)
 
-      assert Document.annotations!(doc, 0) == []
-      assert length(Document.annotations!(doc, 1)) == 1
+      source = Document.open!(@flatten_pdf)
+      on_exit(fn -> Document.close(source) end)
+
+      assert length(Document.annotations!(doc, 0)) < length(Document.annotations!(source, 0))
+      assert length(Document.annotations!(doc, 1)) == length(Document.annotations!(source, 1))
     end
 
     test "returns {:error, :out_of_range} for a page past the end" do
@@ -4737,7 +4475,7 @@ defmodule PdfElixide.EditorTest do
       Editor.to_binary!(editor)
       refute Editor.modified?(editor)
 
-      assert_raise ArgumentError, fn -> Editor.to_binary(editor, incremental: true) end
+      assert {:error, %Error{reason: :unsupported}} = Editor.to_binary(editor, incremental: true)
       refute Editor.modified?(editor)
     end
 
@@ -4778,30 +4516,6 @@ defmodule PdfElixide.EditorTest do
                attached(editor)
     end
 
-    test "refuses a document that already has a name tree" do
-      editor = Editor.open!(@attachments_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert {:error, %Error{reason: :unsupported} = error} =
-               Editor.embed_file(editor, "added.txt", "added")
-
-      assert error.message =~ "EmbeddedFiles"
-      refute Editor.modified?(editor)
-    end
-
-    # `attachments.pdf` above has an indirect `/Names`; this one is direct, which
-    # is the shape the scrubbed-entry filtering walks.
-    test "refuses a direct name tree, naming every entry" do
-      editor = Editor.open!(@sanitize_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      assert {:error, %Error{reason: :unsupported} = error} =
-               Editor.embed_file(editor, "added.txt", "added")
-
-      assert error.message =~ "EmbeddedFiles"
-      assert error.message =~ "JavaScript"
-    end
-
     test "attaches to a document whose name tree a sanitize emptied" do
       editor = Editor.open!(@sanitize_pdf)
       on_exit(fn -> Editor.close(editor) end)
@@ -4818,19 +4532,6 @@ defmodule PdfElixide.EditorTest do
       # the scrubbed catalog, not the source's.
       assert :binary.match(bytes, "note.txt") == :nomatch
       assert :binary.match(bytes, "app.alert") == :nomatch
-    end
-
-    test "still refuses when the sanitize left an entry in the name tree" do
-      editor = Editor.open!(@sanitize_pdf)
-      on_exit(fn -> Editor.close(editor) end)
-
-      Editor.sanitize!(editor, remove_javascript: false)
-
-      assert {:error, %Error{reason: :unsupported} = error} =
-               Editor.embed_file(editor, "clean.txt", "CLEAN")
-
-      assert error.message =~ "JavaScript"
-      refute error.message =~ "EmbeddedFiles"
     end
 
     test "raises for a name that is empty or not a string" do
@@ -4976,7 +4677,7 @@ defmodule PdfElixide.EditorTest do
 
         bytes = editor |> set_info!(@field, "Título 🙂") |> Editor.to_binary!()
 
-        assert bytes =~ "EFBBBF"
+        assert bytes =~ "FEFF005400ED"
         assert Map.fetch!(saved_metadata(bytes), @field) == "Título 🙂"
       end
 
@@ -5150,7 +4851,7 @@ defmodule PdfElixide.EditorTest do
   end
 
   describe "document information on a full write" do
-    test "carries the source's entries across an untouched rewrite, except /Trapped" do
+    test "carries the source's entries across an untouched rewrite" do
       editor = Editor.open!(@metadata_pdf)
       on_exit(fn -> Editor.close(editor) end)
       doc = Document.open!(@metadata_pdf)
@@ -5159,7 +4860,7 @@ defmodule PdfElixide.EditorTest do
       bytes = Editor.to_binary!(editor)
 
       refute Editor.modified?(editor)
-      assert saved_metadata(bytes) == %{Document.metadata!(doc) | trapped: nil}
+      assert saved_metadata(bytes) == Document.metadata!(doc)
     end
 
     test "re-encodes every text-string encoding the source used" do
@@ -5171,7 +4872,7 @@ defmodule PdfElixide.EditorTest do
       assert %Document.Metadata{title: "Título 🙂", trapped: "Unknown"} =
                source = Document.metadata!(doc)
 
-      assert editor |> Editor.to_binary!() |> saved_metadata() == %{source | trapped: nil}
+      assert editor |> Editor.to_binary!() |> saved_metadata() == source
     end
 
     test "writes no /Info for a document that had none" do
@@ -5205,7 +4906,7 @@ defmodule PdfElixide.EditorTest do
       doc = Document.open!(path)
       on_exit(fn -> Document.close(doc) end)
 
-      assert %Document.Metadata{title: "Test Title", author: "Jane Doe", trapped: nil} =
+      assert %Document.Metadata{title: "Test Title", author: "Jane Doe", trapped: "True"} =
                Document.metadata!(doc)
     end
 
@@ -5221,7 +4922,7 @@ defmodule PdfElixide.EditorTest do
       doc = Document.open!(path)
       on_exit(fn -> Document.close(doc) end)
 
-      assert %Document.Metadata{title: "Test Title", trapped: nil} = Document.metadata!(doc)
+      assert %Document.Metadata{title: "Test Title", trapped: "True"} = Document.metadata!(doc)
     end
   end
 

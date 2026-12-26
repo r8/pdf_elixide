@@ -67,13 +67,12 @@ defmodule PdfElixide do
 
   ## Untrusted documents
 
-  Excessively nested documents can terminate the operating-system process
-  running the VM instead of returning an error, even from a small compressed
-  file. Process untrusted documents in a separate operating-system process,
-  such as a node started with `:peer`, to protect your application.
-
-  Memory use is unbounded per call and across the node; allocation failure can
-  also terminate the OS process. Limit concurrent calls, for example with a pool.
+  Memory use is unbounded per call and across the node, and a small compressed
+  file can expand to a large one. A failed allocation terminates the
+  operating-system process running the VM instead of returning an error. Process
+  untrusted documents in a separate operating-system process, such as a node
+  started with `:peer`, to protect your application, and limit concurrent calls,
+  for example with a pool.
   See [Rendering](guides/rendering.md#sizing-the-output),
   [Office conversion](guides/office.md#memory-and-concurrency) and
   "Whole-document extraction and memory" in `PdfElixide.Document` for ways to
@@ -84,9 +83,7 @@ defmodule PdfElixide do
   A path is whatever the operating system calls one, handed to it unchanged. On
   Unix that means an opaque byte string, so a filename with no UTF-8 spelling
   works here just as it does with `File.read/1`, and a path that cannot be
-  opened or written is an `:io` error like any other. An editor opened from
-  such a path cannot save incrementally; see
-  [Saving edits](guides/editing.md#saving-edits).
+  opened or written is an `:io` error like any other.
 
   **On Windows a path must be valid UTF-8**, and one that is not raises
   `ArgumentError` before the filesystem is touched — see the "Errors versus
@@ -98,6 +95,15 @@ defmodule PdfElixide do
   Only the binary form of `Path.t()` is accepted; a charlist raises
   `FunctionClauseError`.
 
+  ### Reading a file
+
+  A document or editor opened from a path keeps the file open and reads it as
+  needed, until the handle is closed or collected. If the file is changed or
+  truncated in the meantime, later reads can fail with an `:io` error.
+  Replacing it with a new file, as this library's own saves do, is safe. To be
+  independent of the file, read it yourself and use
+  `PdfElixide.Document.from_binary/2` or `PdfElixide.Editor.from_binary/2`.
+
   ### Writing a file
 
   A failed save leaves an existing regular file unchanged. Successful saves
@@ -108,8 +114,8 @@ defmodule PdfElixide do
     * On Unix, permission bits are preserved; ownership goes to the user
       running the VM.
 
-  Pipes, devices and descriptor paths such as `/dev/stdout` are written to
-  directly. Images can be saved to pipes; PDFs return an `:io` error and leave
-  the pipe in place.
+  Pipes, devices and descriptor paths such as `/dev/stdout` are written to and
+  left in place. The output is staged in the system's temporary directory
+  first, readable only by the user running the VM.
   """
 end
