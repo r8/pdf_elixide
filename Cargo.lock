@@ -1293,7 +1293,7 @@ dependencies = [
 
 [[package]]
 name = "pdf_elixide_nif"
-version = "0.27.1"
+version = "0.28.0"
 dependencies = [
  "barcoders",
  "cbc",

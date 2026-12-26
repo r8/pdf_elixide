@@ -1,7 +1,7 @@
 defmodule PdfElixide.MixProject do
   use Mix.Project
 
-  @version "0.27.1"
+  @version "0.28.0"
   @source "https://github.com/r8/pdf_elixide"
 
   def project do

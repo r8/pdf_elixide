@@ -107,7 +107,7 @@ Add `pdf_elixide` to `mix.exs`:
 ```elixir
 def deps do
   [
-    {:pdf_elixide, "~> 0.27.1"}
+    {:pdf_elixide, "~> 0.28.0"}
   ]
 end
 ```

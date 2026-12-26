@@ -5,6 +5,37 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 <!-- changelog -->
 
+## [v0.28.0](https://github.com/r8/pdf_elixide/compare/v0.27.1...v0.28.0) (2026-12-26)
+### Breaking Changes:
+
+* report launch, named, script and form links with their own shapes by [@r8](https://github.com/r8) [(#1)](https://github.com/r8/pdf_elixide/pull/1)
+
+* keep signatures valid by default when saving signed documents by [@r8](https://github.com/r8) [(#1)](https://github.com/r8/pdf_elixide/pull/1)
+
+* return an encrypted error when reading text from a locked document by [@r8](https://github.com/r8) [(#1)](https://github.com/r8/pdf_elixide/pull/1)
+
+* keep each page's own size when rasterizing by [@r8](https://github.com/r8) [(#1)](https://github.com/r8/pdf_elixide/pull/1)
+
+* replace an attachment when a new one has the same name by [@r8](https://github.com/r8) [(#1)](https://github.com/r8/pdf_elixide/pull/1)
+
+* remove marked text on save instead of painting over it by [@r8](https://github.com/r8) [(#1)](https://github.com/r8/pdf_elixide/pull/1)
+
+* upgrade pdf_oxide to 0.3.82 and remove obsolete workarounds by [@r8](https://github.com/r8) [(#1)](https://github.com/r8/pdf_elixide/pull/1)
+
+* remove email and citation options from span merging by [@r8](https://github.com/r8) [(#1)](https://github.com/r8/pdf_elixide/pull/1)
+
+
+
+### Features:
+
+* merge documents with links, form fields and layers by [@r8](https://github.com/r8) [(#1)](https://github.com/r8/pdf_elixide/pull/1)
+
+### Bug Fixes:
+
+* restore earlier form values when a batch is refused by [@r8](https://github.com/r8) [(#1)](https://github.com/r8/pdf_elixide/pull/1)
+
+* refuse redactions and sanitizing that would leave content readable by [@r8](https://github.com/r8) [(#1)](https://github.com/r8/pdf_elixide/pull/1)
+
 ## [v0.27.1](https://github.com/r8/pdf_elixide/compare/v0.27.0...v0.27.1) (2026-12-14)
 
 
