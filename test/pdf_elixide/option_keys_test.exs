@@ -89,10 +89,6 @@ defmodule PdfElixide.OptionKeysTest do
     severe_overlap_threshold_pt: -1.0,
     use_adaptive_threshold: true,
     adaptive: @adaptive_opts,
-    detect_email_patterns: true,
-    email_threshold_multiplier: 1.5,
-    detect_citation_markers: true,
-    citation_font_size_ratio: 0.7,
     merge_tm_tj_runs: false
   ]
 

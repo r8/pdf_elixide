@@ -202,10 +202,6 @@ defmodule PdfElixide.OptionDefaultsTest do
                severe_overlap_threshold_pt: nil,
                use_adaptive_threshold: nil,
                adaptive: nil,
-               detect_email_patterns: nil,
-               email_threshold_multiplier: nil,
-               detect_citation_markers: nil,
-               citation_font_size_ratio: nil,
                merge_tm_tj_runs: nil
              }
     end

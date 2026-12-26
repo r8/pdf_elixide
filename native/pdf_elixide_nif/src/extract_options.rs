@@ -281,10 +281,6 @@ pub struct SpanMergingNif {
     pub severe_overlap_threshold_pt: Option<f32>,
     pub use_adaptive_threshold: Option<bool>,
     pub adaptive: Option<AdaptiveThresholdNif>,
-    pub detect_email_patterns: Option<bool>,
-    pub email_threshold_multiplier: Option<f32>,
-    pub detect_citation_markers: Option<bool>,
-    pub citation_font_size_ratio: Option<f32>,
     pub merge_tm_tj_runs: Option<bool>,
 }
 
@@ -308,18 +304,6 @@ impl From<SpanMergingNif> for SpanMergingConfig {
         }
         if let Some(v) = o.adaptive {
             config.adaptive_config = Some(v.apply(config.adaptive_config.take()));
-        }
-        if let Some(v) = o.detect_email_patterns {
-            config.detect_email_patterns = v;
-        }
-        if let Some(v) = o.email_threshold_multiplier {
-            config.email_threshold_multiplier = v;
-        }
-        if let Some(v) = o.detect_citation_markers {
-            config.detect_citation_markers = v;
-        }
-        if let Some(v) = o.citation_font_size_ratio {
-            config.citation_font_size_ratio = v;
         }
         if let Some(v) = o.merge_tm_tj_runs {
             config.merge_tm_tj_runs = v;
@@ -579,10 +563,6 @@ mod tests {
             severe_overlap_threshold_pt: None,
             use_adaptive_threshold: None,
             adaptive: None,
-            detect_email_patterns: None,
-            email_threshold_multiplier: None,
-            detect_citation_markers: None,
-            citation_font_size_ratio: None,
             merge_tm_tj_runs: None,
         }
     }
@@ -698,10 +678,6 @@ mod tests {
         assert_span_override!(column_boundary_threshold_pt, 12.5);
         assert_span_override!(severe_overlap_threshold_pt, -1.5);
         assert_span_override!(use_adaptive_threshold, false);
-        assert_span_override!(detect_email_patterns, true);
-        assert_span_override!(email_threshold_multiplier, 3.5);
-        assert_span_override!(detect_citation_markers, true);
-        assert_span_override!(citation_font_size_ratio, 0.5);
         assert_span_override!(merge_tm_tj_runs, false);
     }
 
