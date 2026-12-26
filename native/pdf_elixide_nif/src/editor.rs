@@ -1,17 +1,14 @@
 use std::collections::HashMap;
 
-use pdf_oxide::{
-    compliance::PdfAPart, editor::DocumentEditor, writer::EmbeddedFile, Error as PdfError,
-    PdfDocument,
-};
+use pdf_oxide::{compliance::PdfAPart, editor::DocumentEditor, Error as PdfError, PdfDocument};
 use rustler::{Atom, Binary, Env, NifMap, NifResult, NifUnitEnum, OwnedBinary, ResourceArc, Term};
 
 use crate::{
     atoms,
     binary::{binary_term, owned_binary},
     embedded_files::{
-        embedded_file, ensure_name_is_attachable, pending_to_nif, read_embedded_files,
-        sorted_by_name, still_associated_err, EmbeddedFileNif, RelationshipNif,
+        embedded_file, ensure_key_is_free, ensure_name_is_attachable, read_embedded_files,
+        still_associated_err, with_pending, without_keys, EmbeddedFileNif, RelationshipNif,
     },
     error::{edit_err, tagged_err, to_nif_err},
     form::{
@@ -214,6 +211,7 @@ fn editor_embed_file(
         if !editor.embedded_scrubbed() {
             ensure_name_is_attachable(editor.source(), &name)?;
         }
+        ensure_key_is_free(editor.embedded_files(), &name)?;
         if editor
             .embedded_files()
             .iter()
@@ -238,24 +236,17 @@ fn editor_embedded_files<'a>(
     resource.editor.with_read(|editor| {
         // A sanitize removes the source's name tree from the *output* only, so once
         // it has run the source half is not what the written document carries.
-        let mut files = if editor.embedded_scrubbed() {
+        let files = if editor.embedded_scrubbed() {
             Vec::new()
         } else {
             read_embedded_files(env, editor.source())?
         };
 
-        let pending: &[EmbeddedFile] = editor.embedded_files();
-        if pending.is_empty() {
-            return Ok(files);
-        }
-
-        // A full write replaces a file of the same name and sorts the rest.
-        for file in pending {
-            files.retain(|kept| kept.name != file.name);
-            files.push(pending_to_nif(env, file)?);
-        }
-
-        Ok(sorted_by_name(files))
+        Ok(without_keys(with_pending(
+            env,
+            files,
+            editor.embedded_files(),
+        )?))
     })
 }
 

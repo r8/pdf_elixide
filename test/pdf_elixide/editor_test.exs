@@ -4618,6 +4618,111 @@ defmodule PdfElixide.EditorTest do
                attached(editor)
     end
 
+    test "adds to the files a document already carries" do
+      editor = Editor.open!(@attachments_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+      before = Editor.embedded_files!(editor)
+      assert before != []
+
+      Editor.embed_file!(editor, "added.txt", "added")
+
+      names = Enum.map(before, & &1.name) ++ ["added.txt"]
+      assert editor |> attached() |> Enum.map(& &1.name) |> Enum.sort() == Enum.sort(names)
+      assert editor |> Editor.embedded_files!() |> Enum.map(& &1.name) == names |> Enum.sort()
+    end
+
+    test "refuses a name whose stored entry it could not replace" do
+      editor = Editor.open!(@attachments_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+      before = Editor.embedded_files!(editor)
+
+      # The fixture keys this one in UTF-16, and a write would key it otherwise.
+      assert {:error, %Error{reason: :unsupported}} =
+               Editor.embed_file(editor, "résumé.txt", "replaced")
+
+      assert Editor.embedded_files!(editor) == before
+      refute Editor.modified?(editor)
+    end
+
+    test "refuses a name stored for an attachment shown under another" do
+      # `/F` is the shown name here; the key keeps the old one.
+      pdf =
+        @attachments_pdf
+        |> File.read!()
+        |> String.replace("[(data.csv) 9 0 R", "[(xxxx.csv) 9 0 R")
+
+      editor = Editor.from_binary!(pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      assert {:error, %Error{reason: :unsupported, message: message}} =
+               Editor.embed_file(editor, "xxxx.csv", "new")
+
+      assert message =~ "data.csv"
+    end
+
+    test "refuses a document whose other attachments it would drop" do
+      spec = "<< /Type /Filespec /F (old) /EF << /F 6 0 R >> >>"
+      file = RawPdf.stream("DATA", "/Type /EmbeddedFile")
+
+      for {tree, extra} <- [
+            {"/Names 7 0 R", ["[(old) 5 0 R]"]},
+            {"/Kids 7 0 R", ["[8 0 R]", "<< /Names [(old) 5 0 R] /Limits [(old) (old)] >>"]},
+            {"/Names [7 0 R 5 0 R]", ["(old)"]}
+          ] do
+        catalog = "/Names << /EmbeddedFiles << #{tree} >> >>"
+        editor = Editor.from_binary!(RawPdf.page("", catalog, "", [spec, file | extra]))
+        on_exit(fn -> Editor.close(editor) end)
+
+        assert [%{name: "old"}] = Editor.embedded_files!(editor)
+        assert {:error, %Error{reason: :unsupported}} = Editor.embed_file(editor, "new", "NEW")
+        refute Editor.modified?(editor)
+      end
+    end
+
+    test "refuses to replace a file its relationship keeps in the document" do
+      editor = Editor.open!(@valid_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+      Editor.embed_file!(editor, "data.txt", "old", relationship: :data)
+
+      reopened = editor |> Editor.to_binary!() |> Editor.from_binary!()
+      on_exit(fn -> Editor.close(reopened) end)
+
+      for source <- [editor, reopened] do
+        assert {:error, %Error{reason: :unsupported}} =
+                 Editor.embed_file(source, "data.txt", "new")
+
+        assert [%{data: "old"}] = Editor.embedded_files!(source)
+        assert {:ok, _} = Editor.embed_file(source, "other.txt", "new", relationship: :data)
+      end
+    end
+
+    test "replaces the file that already has the name" do
+      editor = Editor.open!(@attachments_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+      [%{name: name} | _] = before = Editor.embedded_files!(editor)
+
+      Editor.embed_file!(editor, name, "replaced")
+
+      assert length(Editor.embedded_files!(editor)) == length(before)
+      assert %{data: "replaced"} = editor |> attached() |> Enum.find(&(&1.name == name))
+    end
+
+    # `attachments.pdf` above has an indirect `/Names`; this one is direct.
+    test "keeps the other entries of a direct name tree" do
+      editor = Editor.open!(@sanitize_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      Editor.embed_file!(editor, "added.txt", "added")
+      bytes = Editor.to_binary!(editor, compress: false)
+
+      assert bytes =~ "app.alert"
+
+      assert bytes
+             |> Document.from_binary!()
+             |> Document.embedded_files!()
+             |> Enum.map(& &1.name) == ["added.txt", "note.txt"]
+    end
+
     test "attaches to a document whose name tree a sanitize emptied" do
       editor = Editor.open!(@sanitize_pdf)
       on_exit(fn -> Editor.close(editor) end)
@@ -4634,6 +4739,20 @@ defmodule PdfElixide.EditorTest do
       # the scrubbed catalog, not the source's.
       assert :binary.match(bytes, "note.txt") == :nomatch
       assert :binary.match(bytes, "app.alert") == :nomatch
+    end
+
+    test "keeps the scripts a sanitize was told to leave" do
+      editor = Editor.open!(@sanitize_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      Editor.sanitize!(editor, remove_javascript: false)
+      Editor.embed_file!(editor, "clean.txt", "CLEAN")
+      bytes = Editor.to_binary!(editor, compress: false)
+
+      assert bytes =~ "app.alert"
+
+      assert [%{name: "clean.txt"}] =
+               bytes |> Document.from_binary!() |> Document.embedded_files!()
     end
 
     test "raises for a name that is empty or not a string" do
@@ -4704,6 +4823,36 @@ defmodule PdfElixide.EditorTest do
 
       assert ["a.txt", "z.txt"] = editor |> Editor.embedded_files!() |> Enum.map(& &1.name)
       assert ["a.txt", "z.txt"] = editor |> attached() |> Enum.map(& &1.name)
+    end
+
+    # The stored key of `résumé.txt` is UTF-16, which sorts after any ASCII name.
+    test "places a pending attachment among the source's as a write does" do
+      editor = Editor.open!(@attachments_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      editor
+      |> Editor.embed_file!("z.txt", "last")
+      |> Editor.embed_file!("notes.txt", "replaced")
+
+      listed = editor |> Editor.embedded_files!() |> Enum.map(&{&1.name, &1.data})
+
+      assert ["data.csv", "notes.txt", "z.txt", "résumé.txt"] = Enum.map(listed, &elem(&1, 0))
+      assert listed == editor |> attached() |> Enum.map(&{&1.name, &1.data})
+    end
+
+    # Spelled byte by byte, `þÿNN` is the UTF-16 key of `乎`.
+    test "refuses a pending attachment whose stored name another one holds" do
+      for {first, second} <- [{"乎", "þÿNN"}, {"þÿNN", "乎"}] do
+        editor = Editor.open!(@valid_pdf)
+        on_exit(fn -> Editor.close(editor) end)
+        Editor.embed_file!(editor, first, "first")
+
+        assert {:error, %Error{reason: :unsupported}} =
+                 Editor.embed_file(editor, second, "second")
+
+        Editor.embed_file!(editor, first, "again")
+        assert [%{name: ^first, data: "again"}] = attached(editor)
+      end
     end
 
     test "reports what the edited document already carried" do
