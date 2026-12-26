@@ -115,14 +115,7 @@ pub fn ensure_name_is_attachable(doc: &PdfDocument, name: &str) -> NifResult<()>
             ));
         }
         if spec.name != name && same_key {
-            return Err(tagged_err(
-                atoms::unsupported(),
-                format!(
-                    "Attaching {name:?} would replace the attachment shown as {:?}. \
-                     Attach it under another name.",
-                    spec.name
-                ),
-            ));
+            return Err(would_replace_err(name, &spec.name));
         }
         if same_key && associated.contains(&spec.entry) {
             return Err(still_associated_err(name));
@@ -130,6 +123,29 @@ pub fn ensure_name_is_attachable(doc: &PdfDocument, name: &str) -> NifResult<()>
     }
 
     Ok(())
+}
+
+// Distinct names can encode to the same key.
+pub fn ensure_key_is_free(pending: &[EmbeddedFile], name: &str) -> NifResult<()> {
+    let key = encode_pdf_text_string(name);
+
+    match pending
+        .iter()
+        .find(|file| file.name != name && encode_pdf_text_string(&file.name) == key)
+    {
+        Some(file) => Err(would_replace_err(name, &file.name)),
+        None => Ok(()),
+    }
+}
+
+fn would_replace_err(name: &str, shown: &str) -> rustler::Error {
+    tagged_err(
+        atoms::unsupported(),
+        format!(
+            "Attaching {name:?} would replace the attachment shown as {shown:?}. \
+             Attach it under another name."
+        ),
+    )
 }
 
 // The writer adds to the catalog's /AF without taking the replaced file out.
@@ -155,11 +171,31 @@ fn associated_files(doc: &PdfDocument) -> Vec<Object> {
         .unwrap_or_default()
 }
 
-// By the key the written name tree is sorted by.
-pub fn sorted_by_name(mut files: Vec<EmbeddedFileNif<'_>>) -> Vec<EmbeddedFileNif<'_>> {
-    files.sort_by_cached_key(|file| encode_pdf_text_string(&file.name));
+// A file and its name-tree key, which need not be the encoding of its name.
+pub type KeyedFile<'a> = (Vec<u8>, EmbeddedFileNif<'a>);
 
-    files
+// As a write does: a pending file replaces by key, and the result is sorted by it.
+pub fn with_pending<'a>(
+    env: Env<'a>,
+    mut files: Vec<KeyedFile<'a>>,
+    pending: &[EmbeddedFile],
+) -> NifResult<Vec<KeyedFile<'a>>> {
+    if pending.is_empty() {
+        return Ok(files);
+    }
+
+    for file in pending {
+        let key = encode_pdf_text_string(&file.name);
+        files.retain(|(kept, _)| *kept != key);
+        files.push((key, pending_to_nif(env, file)?));
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+
+    Ok(files)
+}
+
+pub fn without_keys(files: Vec<KeyedFile<'_>>) -> Vec<EmbeddedFileNif<'_>> {
+    files.into_iter().map(|(_, file)| file).collect()
 }
 
 // Refuse rather than silently truncate excessively deep trees.
@@ -218,7 +254,7 @@ struct FileSpec {
 
 #[derive(NifMap)]
 pub struct EmbeddedFileNif<'a> {
-    pub name: String,
+    name: String,
     data: Term<'a>,
     description: Option<String>,
     mime_type: Option<String>,
@@ -389,7 +425,7 @@ fn file_spec(doc: &PdfDocument, spec: &Object) -> Option<FileSpec> {
 }
 
 // Writer-generated metadata is absent until the attachment is serialized.
-pub fn pending_to_nif<'a>(env: Env<'a>, file: &EmbeddedFile) -> NifResult<EmbeddedFileNif<'a>> {
+fn pending_to_nif<'a>(env: Env<'a>, file: &EmbeddedFile) -> NifResult<EmbeddedFileNif<'a>> {
     Ok(EmbeddedFileNif {
         name: file.name.clone(),
         data: binary_term(env, &file.data, "embedded file")?,
@@ -434,10 +470,7 @@ fn file_specs(doc: &PdfDocument) -> NifResult<FileSpecs> {
     })
 }
 
-pub fn read_embedded_files<'a>(
-    env: Env<'a>,
-    doc: &PdfDocument,
-) -> NifResult<Vec<EmbeddedFileNif<'a>>> {
+pub fn read_embedded_files<'a>(env: Env<'a>, doc: &PdfDocument) -> NifResult<Vec<KeyedFile<'a>>> {
     let specs = file_specs(doc)?.specs;
 
     // Stream decoding is private upstream, so metadata and bytes need two walks.
@@ -458,7 +491,7 @@ pub fn read_embedded_files<'a>(
         .into_iter()
         .zip(decoded)
         .map(|(spec, (_name, data))| {
-            Ok(EmbeddedFileNif {
+            let file = EmbeddedFileNif {
                 name: spec.name,
                 data: binary_term(env, &data, "embedded file")?,
                 description: spec.description,
@@ -471,7 +504,9 @@ pub fn read_embedded_files<'a>(
                     .transpose()?,
                 creation_date: spec.creation_date,
                 modification_date: spec.modification_date,
-            })
+            };
+
+            Ok((spec.key.unwrap_or_default(), file))
         })
         .collect()
 }
@@ -481,5 +516,7 @@ fn document_embedded_files<'a>(
     env: Env<'a>,
     resource: ResourceArc<DocumentResource>,
 ) -> NifResult<Vec<EmbeddedFileNif<'a>>> {
-    resource.doc.with_read(|doc| read_embedded_files(env, doc))
+    resource
+        .doc
+        .with_read(|doc| Ok(without_keys(read_embedded_files(env, doc)?)))
 }

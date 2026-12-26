@@ -303,27 +303,18 @@ csv = File.read!("figures.csv")
 #=> :ok
 ```
 
-**A document that already has a name tree is refused** with
-`{:error, %PdfElixide.Error{reason: :unsupported}}`, because attaching a file
-cannot preserve that tree's existing attachments, named destinations or
-document-level JavaScript. To attach several files, add them in the same editing
-session. The error message names the entries that would be lost.
-
-A `PdfElixide.Editor.sanitize/1` that emptied the name tree lifts the refusal,
-so a document's attachments can be replaced rather than only removed (reusing
-`csv` from above):
-
-```elixir
-editor = Editor.open!("path/to/received.pdf")
-Editor.sanitize!(editor)
-Editor.embed_file!(editor, "figures.csv", csv)
-Editor.save!(editor, "resupplied.pdf")
-Editor.close(editor)
-```
-
-This works only when nothing is left in the tree. A sanitize that kept an entry
-— one run with `remove_javascript: false`, say — still refuses, and names the
-entry it is protecting. A name tree that cannot be read is refused either way.
+The document's existing attachments are kept. **Attaching a file under a name
+already in use replaces the earlier one**, so check
+`PdfElixide.Editor.embedded_files/1` first if that matters. Some files store an
+attachment under a different spelling than the name they show, mostly names with
+accented letters. Such an attachment cannot be replaced, nor can one that was
+attached with a `:relationship`; attaching under its name returns
+`{:error, %PdfElixide.Error{reason: :unsupported}}`, so use another name. The
+same error for a new name means the document stores its attachment list in a way
+that adding to it would drop the files already there. To replace everything the
+document carries, call `PdfElixide.Editor.sanitize/1` before attaching; it
+also strips metadata and JavaScript unless told not to, see
+[Sanitizing](redaction.md#sanitizing).
 
 See [Saving edits](#saving-edits) for the incremental-save refusal.
 

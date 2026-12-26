@@ -1893,15 +1893,16 @@ defmodule PdfElixide.Editor do
   is a file the document carries, not page content: nothing about the pages
   changes and nothing displays it, though a viewer will offer it for saving.
 
-  `name` must be a non-empty UTF-8 string; anything else raises. Attaching two
-  files under the same name is allowed and produces a document declaring both,
-  which readers resolve inconsistently — use distinct names.
+  `name` must be a non-empty UTF-8 string; anything else raises. The document's
+  existing attachments are kept, except that a file attached under a name
+  already in use **replaces** the earlier one.
 
-  Returns `{:error, %PdfElixide.Error{reason: :unsupported}}` for a document that
-  already has a name tree, naming the entries that would be lost. A
-  `sanitize/1,2` that emptied the tree lifts the refusal; one that left an entry
-  in it does not. See [Attachments](guides/editing.md#attachments) for this
-  restriction and the media-type limitation, and
+  Returns `{:error, %PdfElixide.Error{reason: :unsupported}}` when the earlier
+  one was attached with a `:relationship`, or when the document stores its
+  attachments in a way that would lose or duplicate one.
+
+  Returns an error if the document's attachment list cannot be read. See
+  [Attachments](guides/editing.md#attachments) for the media-type limitation and
   [Saving edits](guides/editing.md#saving-edits) for the incremental-save
   refusal.
 
