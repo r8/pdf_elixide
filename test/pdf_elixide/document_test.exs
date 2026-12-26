@@ -3764,7 +3764,15 @@ defmodule PdfElixide.DocumentTest do
         {"/S /SubmitForm /F (https://example.com/form)",
          {:submit_form, "https://example.com/form"}},
         {"/S /SubmitForm", {:submit_form, nil}},
-        {"/S /ResetForm", {:other, "ResetForm"}}
+        {"/S /ResetForm", {:other, "ResetForm"}},
+        {"/S /GoToE /D [0 /Fit]", {:other, "GoToE"}},
+        {"/S /Thread /D 0", {:other, "Thread"}},
+        {"/S /Hide /T (a)", {:other, "Hide"}},
+        {"/S /ImportData /F (a.fdf)", {:other, "ImportData"}},
+        {"/S /SetOCGState /State []", {:other, "SetOCGState"}},
+        {"/S /Rendition /OP 0", {:other, "Rendition"}},
+        {"/S /Sound", {:other, "Sound"}},
+        {"/S /Movie /T (m)", {:other, "Movie"}}
       ]
 
       annots =

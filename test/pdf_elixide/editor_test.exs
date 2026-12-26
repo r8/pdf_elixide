@@ -306,6 +306,20 @@ defmodule PdfElixide.EditorTest do
       assert {:ok, _} = Editor.to_binary(editor)
     end
 
+    test "linearize: true reads a page tree that loops back once" do
+      looping =
+        RawPdf.build([
+          "<< /Type /Catalog /Pages 2 0 R >>",
+          "<< /Type /Pages /Kids [3 0 R 2 0 R] /Count 1 >>",
+          "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>"
+        ])
+
+      editor = Editor.from_binary!(looping)
+      on_exit(fn -> Editor.close(editor) end)
+
+      assert {:ok, _} = Editor.to_binary(editor, linearize: true)
+    end
+
     test "linearize: true writes a linearized file" do
       editor = Editor.from_binary!(RawPdf.page("", "", "", []))
       on_exit(fn -> Editor.close(editor) end)
@@ -1896,6 +1910,93 @@ defmodule PdfElixide.EditorTest do
 
       # No fields for the action to reach.
       assert {{:ok, _}, 2} = merge.(RawPdf.page("", "", "", []), form.("theirs", submit))
+    end
+
+    test "refuses a link that gives its page by number" do
+      incoming =
+        RawPdf.build([
+          "<< /Type /Catalog /Pages 2 0 R >>",
+          "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+          "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [5 0 R] >>",
+          "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+          "<< /Type /Annot /Subtype /Link /Rect [10 10 35 35] /Dest [1 /Fit] >>"
+        ])
+
+      editor = Editor.open!(@fonts_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      assert {:error, %Error{reason: :unsupported, message: message}} =
+               Editor.merge_binary(editor, incoming)
+
+      assert message =~ "has a link or action that goes to"
+      assert Editor.page_count!(editor) == 2
+    end
+
+    defp resettable(name, field_entries \\ "", catalog \\ "", objects \\ []) do
+      field =
+        "<< /T (#{name}) /FT /Tx /V (#{name}) /Type /Annot /Subtype /Widget " <>
+          "/Rect [80 40 150 90] /P 3 0 R #{field_entries} >>"
+
+      RawPdf.page("", "/AcroForm << /Fields [5 0 R] >> #{catalog}", "/Annots [5 0 R]", [
+        field | objects
+      ])
+    end
+
+    defp assert_fields_kept_apart(own, incoming) do
+      editor = Editor.from_binary!(own)
+      on_exit(fn -> Editor.close(editor) end)
+
+      assert {:error, %Error{reason: :unsupported, message: message}} =
+               Editor.merge_binary(editor, incoming)
+
+      assert message =~ "act on the other's fields"
+      assert Editor.page_count!(editor) == 1
+    end
+
+    test "refuses a reset naming no fields, which takes in every one" do
+      reset = "/AA << /K << /S /ResetForm /Fields [] >> >>"
+
+      assert_fields_kept_apart(resettable("mine"), resettable("theirs", reset))
+    end
+
+    test "refuses a reset held by a bookmark" do
+      own =
+        resettable("mine", "", "/Outlines 6 0 R", [
+          "<< /Type /Outlines /First 7 0 R /Last 7 0 R /Count 1 >>",
+          "<< /Title (Reset) /Parent 6 0 R /A << /S /ResetForm >> >>"
+        ])
+
+      assert_fields_kept_apart(own, resettable("theirs"))
+    end
+
+    test "refuses a reset held by a field with no widget" do
+      own =
+        RawPdf.page("", "/AcroForm << /Fields [5 0 R] >>", "", [
+          "<< /T (mine) /FT /Tx /AA << /K << /S /ResetForm >> >> >>"
+        ])
+
+      assert_fields_kept_apart(own, resettable("theirs"))
+    end
+
+    test "ignores a form action on a page already deleted" do
+      own =
+        RawPdf.build([
+          "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>",
+          "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+          "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [5 0 R] >>",
+          "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [6 0 R] >>",
+          "<< /T (mine) /FT /Tx /Type /Annot /Subtype /Widget /Rect [80 40 150 90] /P 3 0 R >>",
+          "<< /Type /Annot /Subtype /Link /Rect [10 10 35 35] /A << /S /ResetForm >> >>"
+        ])
+
+      editor = Editor.from_binary!(own)
+      on_exit(fn -> Editor.close(editor) end)
+
+      assert {:error, %Error{reason: :unsupported}} =
+               Editor.merge_binary(editor, resettable("theirs"))
+
+      Editor.delete_page!(editor, 1)
+      assert {:ok, _} = Editor.merge_binary(editor, resettable("theirs"))
     end
 
     test "refuses a field shown on several pages, not a form spread over them" do
@@ -3797,6 +3898,31 @@ defmodule PdfElixide.EditorTest do
       end
     end
 
+    test "leaves no trace of a filled value once a signature may go" do
+      pdf =
+        RawPdf.page(
+          "",
+          "/AcroForm << /Fields [5 0 R 6 0 R] /DA (/Helv 12 Tf 0 g) " <>
+            "/DR << /Font << /Helv 8 0 R >> >> >>",
+          "/Annots [5 0 R]",
+          [
+            "<< /T (a) /FT /Tx /DA (/Helv 12 Tf 0 g) /Type /Annot /Subtype /Widget " <>
+              "/P 3 0 R /Rect [85 685 250 715] >>",
+            "<< /T (sig) /FT /Sig /V 7 0 R >>",
+            "<< /Type /Sig /ByteRange [0 10 20 10] /Contents <00> >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+          ]
+        )
+
+      editor = Editor.from_binary!(pdf)
+      on_exit(fn -> Editor.close(editor) end)
+      editor |> Editor.allow_invalidating_signatures!() |> Form.put_value!("a", "FilledValue")
+      assert inflated(Editor.to_binary!(editor)) =~ "FilledValue"
+
+      Editor.add_redaction!(editor, 0, %Rect{x: 70.0, y: 670.0, width: 260.0, height: 80.0})
+      refute inflated(Editor.to_binary!(editor)) =~ "FilledValue"
+    end
+
     test "does nothing to a document with no redactions" do
       editor = Editor.open!(@valid_pdf)
       on_exit(fn -> Editor.close(editor) end)
@@ -3925,6 +4051,15 @@ defmodule PdfElixide.EditorTest do
       written = Editor.to_binary!(editor, compress: false)
       refute written =~ "Shown"
       refute written =~ "PRIVATE SECRET"
+    end
+
+    test "a failed pass over pages nobody marked blocks every later write" do
+      editor = Editor.open!(@redact_partial_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      assert {:error, %Error{reason: :unsupported}} = Editor.apply_redactions(editor)
+      assert {:error, %Error{reason: :unsupported}} = Editor.to_binary(editor)
+      assert {:error, %Error{reason: :unsupported}} = Editor.to_binary(editor, incremental: true)
     end
 
     test "a failed pass blocks every later write" do
@@ -4894,13 +5029,72 @@ defmodule PdfElixide.EditorTest do
 
     defp fill_second(editor), do: Form.put_value(editor, "second", "x")
 
+    @lock_params "<< /Type /TransformParams /Action /Include /Fields [(second)] >>"
+
+    test "a lock on the signature field itself that cannot be read refuses the value" do
+      assert_second_locked("/Lock << /Type /SigFieldLock /Action 9 0 R /Fields [(second)] >>", "")
+    end
+
+    test "a lock whose method is an indirect object refuses the value" do
+      assert_second_locked(
+        "",
+        "<< /Type /SigRef /TransformMethod 8 0 R /TransformParams #{@lock_params} >>"
+      )
+    end
+
+    defp assert_second_locked(field_entries, reference) do
+      pdf =
+        RawPdf.page("", "/AcroForm << /Fields [5 0 R 7 0 R] >>", "", [
+          "<< /T (sig) /FT /Sig /V 6 0 R #{field_entries} >>",
+          "<< /Type /Sig /ByteRange [0 10 20 10] /Contents <00> /Reference [#{reference}] >>",
+          "<< /T (second) /FT /Tx /V (b) >>",
+          "/FieldMDP",
+          "/Include"
+        ])
+
+      editor = Editor.from_binary!(pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      assert {:error, %Error{reason: :unsupported}} = fill_second(editor)
+    end
+
+    test "a lock held only by the document's certification refuses the value" do
+      pdf =
+        RawPdf.page("", "/AcroForm << /Fields [5 0 R] >> /Perms << /DocMDP 6 0 R >>", "", [
+          "<< /T (second) /FT /Tx /V (b) >>",
+          "<< /Type /Sig /ByteRange [0 10 20 10] /Contents <00> /Reference [" <>
+            "<< /Type /SigRef /TransformMethod /DocMDP " <>
+            "/TransformParams << /Type /TransformParams /P 2 /V /1.2 >> >> " <>
+            "<< /Type /SigRef /TransformMethod /FieldMDP /TransformParams #{@lock_params} >>] >>"
+        ])
+
+      editor = Editor.from_binary!(pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      assert {:error, %Error{reason: :unsupported}} = fill_second(editor)
+    end
+
+    test "a signature stored inside its field is kept by a default save" do
+      pdf =
+        RawPdf.page("", "/AcroForm << /Fields [5 0 R] >>", "", [
+          "<< /T (sig) /FT /Sig " <>
+            "/V << /Type /Sig /ByteRange [0 10 20 10] /Contents <00> >> >>"
+        ])
+
+      editor = Editor.from_binary!(pdf)
+      on_exit(fn -> Editor.close(editor) end)
+      Editor.set_title!(editor, "New")
+
+      assert editor |> Editor.to_binary!() |> String.starts_with?(pdf)
+    end
+
     # Nested deeper than the form is read.
-    defp deep_form(first, signature) do
+    defp deep_form(first, signature, deepest \\ "/FT /Tx") do
       last = 266
 
       chain =
         for n <- 8..last do
-          kids = if n == last, do: "/FT /Tx", else: "/Kids [#{n + 1} 0 R]"
+          kids = if n == last, do: deepest, else: "/Kids [#{n + 1} 0 R]"
           "<< /T (level#{n}) #{kids} >>"
         end
 
@@ -4932,6 +5126,17 @@ defmodule PdfElixide.EditorTest do
       editor = Editor.from_binary!(deep_form("<< /T (a) /FT /Tx >>", "null"))
       on_exit(fn -> Editor.close(editor) end)
       assert {:ok, _} = editor |> Editor.set_title!("New") |> Editor.to_binary()
+    end
+
+    test "a signature below the depth a form is read to is still protected" do
+      signature = "<< /Type /Sig /ByteRange [0 10 20 10] /Contents <00> >>"
+      pdf = deep_form("<< /T (a) /FT /Tx >>", signature, "/FT /Sig /V 6 0 R")
+      editor = Editor.from_binary!(pdf)
+      on_exit(fn -> Editor.close(editor) end)
+      Editor.set_title!(editor, "New")
+
+      assert {:error, %Error{reason: :unsupported}} = Editor.to_binary(editor)
+      assert editor |> Editor.to_binary!(incremental: true) |> String.starts_with?(pdf)
     end
   end
 
@@ -5004,6 +5209,23 @@ defmodule PdfElixide.EditorTest do
       on_exit(fn -> Editor.close(reader) end)
       Editor.sanitize!(reader)
       refute Editor.to_binary!(reader) =~ "SECRETJS"
+    end
+
+    test "a certification that forbids changes allows a merge once it may go" do
+      pdf =
+        RawPdf.page("", "/AcroForm << /Fields [5 0 R] >> /Perms << /DocMDP 6 0 R >>", "", [
+          "<< /T (sig) /FT /Sig /V 6 0 R >>",
+          "<< /Type /Sig /ByteRange [0 10 20 10] /Contents <00> /Reference [" <>
+            "<< /Type /SigRef /TransformMethod /DocMDP " <>
+            "/TransformParams << /Type /TransformParams /P 1 /V /1.2 >> >>] >>"
+        ])
+
+      editor = Editor.from_binary!(pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      assert {:error, %Error{reason: :unsupported}} = Editor.merge(editor, @fonts_pdf)
+      Editor.allow_invalidating_signatures!(editor)
+      assert {:ok, _} = Editor.merge(editor, @fonts_pdf)
     end
 
     # Same length, so the cross-reference table still holds.
