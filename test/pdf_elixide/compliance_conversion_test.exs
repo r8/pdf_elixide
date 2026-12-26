@@ -15,6 +15,7 @@ defmodule PdfElixide.ComplianceConversionTest do
   alias PdfElixide.Editor
   alias PdfElixide.Error
   alias PdfElixide.Geometry.Rect
+  alias PdfElixide.RawPdf
 
   @fixtures Path.join([__DIR__, "..", "fixtures"])
   @sample_pdf Path.join(@fixtures, "sample.pdf")
@@ -318,6 +319,33 @@ defmodule PdfElixide.ComplianceConversionTest do
       assert {:ok, %Conversion{}} = Compliance.convert(editor, :pdf_a_2b)
     end
 
+    test "a refused profile carries out no marked redaction" do
+      source =
+        RawPdf.page(
+          "BT /F1 16 Tf 110 705 Td (ORIGINAL) Tj ET",
+          "/OutputIntents [6 0 R]",
+          "/Annots [5 0 R]",
+          [
+            "<< /Type /Annot /Subtype /Redact /Rect [70 650 250 745] >>",
+            "<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (Press) " <>
+              "/DestOutputProfile 7 0 R >>",
+            RawPdf.stream(:binary.copy("PROFILE!", 16), "/N 4")
+          ]
+        )
+
+      editor = Editor.from_binary!(source)
+      on_exit(fn -> Editor.close(editor) end)
+      Editor.mark_redactions!(editor, 0)
+
+      assert {:error, %Error{reason: :unsupported}} =
+               Compliance.convert(editor, :pdf_a_2b, icc_profile: :binary.copy("OTHER!!!", 16))
+
+      Editor.unmark_redactions!(editor, 0)
+
+      assert editor |> Editor.to_binary!() |> Document.from_binary!() |> Document.text!(0) =~
+               "ORIGINAL"
+    end
+
     test "sets a language for a level a target and adds no structure" do
       conversion = Compliance.convert!(open_editor(@sample_pdf), :pdf_a_2a)
 
@@ -331,6 +359,16 @@ defmodule PdfElixide.ComplianceConversionTest do
 
       assert {:ok, %Conversion{}} = Compliance.convert(editor, :pdf_a_2b)
       refute Document.encrypted?(written(editor))
+    end
+
+    test "carries out a pending redaction" do
+      editor = open_editor(@sample_pdf)
+      Editor.add_redaction!(editor, 0, %Rect{x: 0.0, y: 0.0, width: 612.0, height: 792.0})
+
+      Compliance.convert!(editor, :pdf_a_2b)
+
+      assert editor |> written() |> Document.text!(0) |> String.trim() == ""
+      refute Editor.marked_for_redaction?(editor, 0)
     end
 
     test "refuses an editor with no pages" do

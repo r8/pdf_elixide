@@ -322,7 +322,9 @@ impl OpenEditor {
             return self.editor.save_with_options(path, options);
         }
 
-        std::fs::write(path, self.write(options)?)?;
+        let modified = self.modified();
+        let bytes = self.write(options)?;
+        std::fs::write(path, bytes).inspect_err(|_| self.write_unpublished |= modified)?;
 
         Ok(())
     }
@@ -1047,6 +1049,22 @@ mod tests {
         ));
         assert_eq!(editor.source_pages(), [0, 1, 2]);
         assert!(editor.check_selection(&[1, 0]).is_ok());
+    }
+
+    #[test]
+    fn a_failed_file_write_keeps_a_filled_and_redacted_editor_modified() {
+        let mut editor = open("flatten.pdf");
+        editor
+            .set_field_value("full_name", FormFieldValue::Text("Ada".to_string()))
+            .expect("the field is set");
+        editor.mark_redactions(None).expect("pages marked");
+        assert!(editor.leaves_orphans());
+
+        let missing = Path::new(env!("CARGO_MANIFEST_DIR")).join("no/such/folder/out.pdf");
+        assert!(editor
+            .write_file(&missing, SaveOptions::full_rewrite())
+            .is_err());
+        assert!(editor.modified());
     }
 
     #[test]

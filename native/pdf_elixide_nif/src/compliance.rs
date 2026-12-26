@@ -7,6 +7,7 @@ use pdf_oxide::{
     },
     editor::DocumentEditor,
     error::Result,
+    object::Object,
     PdfDocument,
 };
 use rustler::{Binary, NifMap, NifResult, NifUnitEnum, ResourceArc};
@@ -401,6 +402,29 @@ impl From<ConvertError> for rustler::Error {
     }
 }
 
+// A conversion keeps the profile of any output intent, whatever its kind.
+fn declares_profile(doc: &PdfDocument) -> bool {
+    let resolve = |object: &Object| doc.resolve_object(object).ok();
+
+    doc.catalog()
+        .ok()
+        .as_ref()
+        .and_then(Object::as_dict)
+        .and_then(|catalog| catalog.get("OutputIntents"))
+        .and_then(resolve)
+        .as_ref()
+        .and_then(Object::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(resolve)
+        .any(|intent| {
+            intent
+                .as_dict()
+                .and_then(|intent| intent.get("DestOutputProfile"))
+                .is_some_and(|profile| profile.as_reference().is_some())
+        })
+}
+
 fn ensure_profile_used(
     wants_profile: bool,
     actions: &[ConversionAction],
@@ -461,6 +485,10 @@ fn convert_to_pdf_a(
             ));
         }
         editor.check_selection(&(0..count).collect::<Vec<_>>())?;
+        // Before the snapshot, which carries out marked redactions for good.
+        if wants_profile && declares_profile(editor.source()) {
+            return Err(ConvertError::IgnoredProfile.into());
+        }
 
         let (result, report) = editor.rebuild(Rebuild::Conversion(level), |mut scratch| {
             let mut doc = PdfDocument::from_bytes(scratch.save_to_bytes()?)?;

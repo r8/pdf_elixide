@@ -1,35 +1,16 @@
 # Redaction
 
-Two different operations share the word. One paints a box over content and
-leaves it in the file; the other deletes it. `PdfElixide.Editor` offers both,
-and choosing the wrong one is the mistake this guide exists to prevent.
-
-| | [`mark_redactions/1,2`](`PdfElixide.Editor.mark_redactions/1`) | [`apply_redactions/1,2`](`PdfElixide.Editor.apply_redactions/1`) |
-|---|---|---|
-| when it happens | at the next full write | immediately, on the call |
-| what it does | paints an opaque box | removes the covered text, then paints a box |
-| the text afterwards | still extractable | gone from the file |
-| images and graphics afterwards | still there | still there |
-| reversible | yes, `PdfElixide.Editor.unmark_redactions/2` | no |
-| what it acts on | the page's `/Redact` annotations | those plus [`add_redaction/3,4`](`PdfElixide.Editor.add_redaction/3`) regions |
-
-**Only `PdfElixide.Editor.apply_redactions/1` and
-`PdfElixide.Editor.apply_redactions/2` remove covered page text.** If the point
-is that nobody can recover that text, those are the calls you need, and the
-check that one worked is that the words are gone from the written document's
-text:
+Redaction removes text and draws a block over the cleared area.
+`PdfElixide.Editor.add_redaction/3` queues a rectangle, and
+`PdfElixide.Editor.mark_redactions/2` marks a page's `/Redact` annotations.
+`PdfElixide.Editor.apply_redactions/1` handles both and returns a report.
 
 ```elixir
 alias PdfElixide.Document
 alias PdfElixide.Editor
-alias PdfElixide.Form
 
 editor = Editor.open!("path/to/report.pdf")
-
-report =
-  editor
-  |> Editor.mark_redactions!(0)
-  |> Editor.apply_redactions!()
+report = Editor.apply_redactions!(editor)
 
 report.glyphs_removed
 #=> 6
@@ -46,115 +27,38 @@ Document.close(written)
 Editor.close(editor)
 ```
 
-See [Verifying](#verifying) for the limits of text extraction, byte scans and
-visual checks.
+**Only text is removed.** If a region covers an image, a drawing or text that
+cannot be measured, the call fails instead of leaving the content under a block;
+see [What is refused, and why](#what-is-refused-and-why).
 
-## Marking, and what a mark is for
-
-`PdfElixide.Editor.mark_redactions/2` schedules one page, and
-`PdfElixide.Editor.mark_redactions/1` every page. Neither draws anything by
-itself: the boxes come from the `/Redact` annotations the document already
-carries — placed by whatever tool prepared it — using each annotation's `/IC`
-color, or black where it declares none.
-
-Nothing happens until the next full write, `PdfElixide.Editor.save/3` without
-`:incremental` or `PdfElixide.Editor.to_binary/2`. An incremental save is
-refused while the mark is pending, since it could only write the original back
-unmarked; see [Saving edits](editing.md#saving-edits).
-`PdfElixide.Editor.unmark_redactions/2` takes the mark back — and with it the
-refusal — and `PdfElixide.Editor.marked_for_redaction?/2` reports it.
-
-**A mark is cosmetic.** Covered content remains extractable. Use
-[`PdfElixide.Editor.apply_redactions/1,2`](`PdfElixide.Editor.apply_redactions/1`)
-for text removal, subject to the limits in
-[It removes text, and only the text the page draws itself](#it-removes-text-and-only-the-text-the-page-draws-itself).
-
-## Removing content
-
-`PdfElixide.Editor.apply_redactions/1` rewrites the content streams of the
-pages it processes: glyphs inside a region are deleted, not covered, and an
-opaque block is drawn over the cleared area. It happens as the call returns
-rather than at the next write, and the editor cannot be returned to its earlier
-state — reopen the source for that.
-
-### Where the block lands
-
-The block is drawn in the page's own initial graphics state, so a transformation
-or a clipping path the content leaves active at the end of the stream reaches
-neither its position nor its visibility.
-
-**One case still extends what it covers:** a path the content left unfinished.
-The block's own rectangle joins that path and the two are filled together, so on
-a page ending with an unpainted page-sized `re` the whole page goes opaque. It
-reports success like any other call. `PdfElixide.Document.paths/2` shows it —
-one fill holding both rectangles, where `PdfElixide.Document.rects/2` reports
-none. For a document you did not produce, render the written result and look at
-it; see [Verifying](#verifying).
-
-**The removal itself is never affected.** Glyph boxes and the region you queue
-are compared in the same frame, so text inside the region is removed regardless
-of the graphics state left active by the page.
-
-**Erasing behaves differently here.** `PdfElixide.Editor.erase_region/3` paints
-its whiteout in whatever graphics state the content leaves behind, so all three
-cases — transformation, clipping path and unfinished path — move or hide it. See
+Painting over content is something else: `PdfElixide.Editor.erase_region/3` hides
+an area and leaves everything under it in the file. See
 [Erasing regions](editing.md#erasing-regions).
 
-### It removes text, and only the text the page draws itself
+## When the text is removed
 
-This is the limit to plan around. A region deletes the glyphs the page's own
-content stream draws. It does not touch:
+| | [`mark_redactions/1,2`](`PdfElixide.Editor.mark_redactions/1`) | [`add_redaction/3,4`](`PdfElixide.Editor.add_redaction/3`) | [`apply_redactions/1,2`](`PdfElixide.Editor.apply_redactions/1`) |
+|---|---|---|---|
+| What it covers | Annotations on one page or all pages | A rectangle and the page's annotations | All queued regions and annotations, including on unmarked pages |
+| When it runs | Next full write | Next full write | Immediately |
+| Returns a report | No | No | Yes |
+| Can be withdrawn | Yes, with `PdfElixide.Editor.unmark_redactions/2` | No | No |
 
-  * **images** — a photograph of a signature, a scan of a letter, a screenshot
-    of a spreadsheet. The pixels stay in the file, at full resolution, and any
-    tool that lists a page's images finds them.
-  * **vector graphics** — lines, filled shapes, a chart drawn as paths.
-  * **text drawn from a form XObject** rather than from the page, which is how
-    some producers emit headers, stamps and repeated blocks. Such text survives
-    and `PdfElixide.Document.text/1` still returns it.
-  * **the `/ActualText` a tagged page declares** for the glyphs a region covers.
-    The glyphs go and the replacement string is written back unchanged, so the
-    region extracts as empty while the words are still in the content stream for
-    anyone reading it directly. Accessible and archival documents carry these
-    routinely.
+Prefer `PdfElixide.Editor.apply_redactions/1`: it reports what it removed, and
+content it cannot redact is refused there rather than by a later save.
 
-For all of that, the block drawn on top is the same cosmetic overlay
-`PdfElixide.Editor.mark_redactions/2` paints, with the same worthlessness as a
-secret-keeping measure. A scanned document is the case to watch: its page text
-is usually an invisible OCR layer, so a region over a name deletes the OCR text
-and leaves the name legible in the image underneath.
+Full writes, `PdfElixide.Editor.extract_pages/2` and
+`PdfElixide.Editor.merge/2` apply pending redactions with default settings.
+To apply only selected pages' annotations, mark those pages and save.
 
-There is no option that widens this and no count that reveals it —
-`:glyphs_removed` reports the text that went and nothing about an image. When a
-region covers anything but page text, redact the document at the source that
-produced it.
+An incremental save is refused from the first mark or region on; see
+[Incremental saves](editing.md#incremental-saves).
 
-### Which pages the pass processes
+## Queuing your own regions
 
-A page is processed when `PdfElixide.Editor.mark_redactions/2` has marked it, or
-when it carries a region from `PdfElixide.Editor.add_redaction/3`. **A `/Redact`
-annotation is not enough on its own.** Without one of the two the pass has
-nothing to work on, removes nothing, and returns a `PdfElixide.RedactionReport`
-of zeros rather than an error — which is why the report, and `:glyphs_removed`
-in particular, is worth checking.
-
-**Deleting a page does not take its mark or its regions back.**
-`PdfElixide.Editor.delete_page/2` removes the page from the output and leaves
-everything queued against it in place, so the pass still processes it. Its text
-is counted in the report although the written document does not carry the page —
-a `:glyphs_removed` above zero can come entirely from a deleted page — and a
-font it uses can refuse the whole call, naming an index the document no longer
-has. Mark and queue after the deletions, or reopen the source.
-
-### Queuing your own regions
-
-`PdfElixide.Editor.add_redaction/3` is how to redact an area the document does
-not already annotate, and `PdfElixide.Editor.add_redaction/4` takes the color of
-the block drawn over it. A `PdfElixide.Geometry.Rect` from an extractor
-reporting raw page space can be handed straight back. For a span, pass its
-`:page_bbox`, which covers the run however it is drawn: its `:bbox` measures a
-rotated run along its writing axis, so it leaves most of that run's glyphs
-outside the region.
+Pass a `PdfElixide.Geometry.Rect` in raw, unrotated page space. For a span,
+use `:page_bbox` to cover the entire run, including rotated glyphs.
+`PdfElixide.Editor.add_redaction/4` also takes an overlay color.
 
 ```elixir
 doc = Document.open!("path/to/report.pdf")
@@ -168,294 +72,147 @@ Editor.save!(editor, "redacted.pdf")
 Editor.close(editor)
 ```
 
-**Rectangles are in the page's raw, unrotated user space.** On a rotated page
-not every extractor reports in that frame; see [Rotated pages and extracted
-geometry](page-geometry.md#rotated-pages-and-extracted-geometry) for which boxes
-need converting and how. Nothing detects a frame mismatch: the region is applied
-wherever it lands and reported as a success, so it can quietly redact the wrong
-area.
+On a rotated page, check whether the extractor's box needs converting.
+A box in the wrong frame can silently redact the wrong area. See
+[Rotated pages and extracted geometry](page-geometry.md#rotated-pages-and-extracted-geometry).
 
-Only `PdfElixide.Editor.apply_redactions/1` applies queued regions. A region
-**cannot be withdrawn** once added, including with
-`PdfElixide.Editor.unmark_redactions/2`; reopen the source if you change your
-mind. Once a region is queued, incremental saving remains unavailable for that
-editor; see [Saving edits](editing.md#saving-edits).
-
-Queuing a region does, however, **mark the page** exactly as
-`PdfElixide.Editor.mark_redactions/2` would. On a page that carries `/Redact`
-annotations of its own, a write between the `PdfElixide.Editor.add_redaction/3`
-and the `PdfElixide.Editor.apply_redactions/1` therefore paints *their*
-rectangles and drops every annotation on the page. On a page with none — the
-usual case for a region taken from an extractor, as above — a write changes
-nothing.
+To discard a queued region, close the editor and reopen the source.
 
 Regions are cleared with a margin — `:edge_padding` points past each edge, or
-2% of the region's height, whichever is larger — so that an anti-aliased sliver
-of a glyph cannot survive at the boundary. Expect slightly more to go than the
-rectangle strictly covers.
+2% of the region's height, whichever is larger — so that a sliver of a glyph
+cannot survive at the boundary. Expect slightly more to go than the rectangle
+strictly covers.
 
-`PdfElixide.Editor.redaction_count/2` reports the page's `/Redact` annotations
-plus its queued regions. **An annotation counts once however many
-quadrilaterals it declares**, and a multi-quad annotation is treated as its
-bounding rectangle — so the area covered is the box around the quads rather
-than the quads themselves. That errs toward covering more, never less. An
-annotation with no `/Rect` marks no area and is not counted.
+`PdfElixide.Editor.redaction_count/2` counts the areas of the page's `/Redact`
+annotations, one for each quadrilateral an annotation declares, plus the page's
+queued regions.
 
-### It discards other pending overlays on the page
+## What is removed along with the text
 
-A destructive pass rewrites the content of every page it touches. Anything else
-this editor had queued to be painted onto such a page is dropped, silently and
-without an error:
+  * **The replacement text of a tagged page.** `/ActualText` and similar entries
+    for the removed words go too.
+  * **Annotations that touch a region.** A link, comment or form field widget that
+    overlaps a region, even partly, is deleted along with its appearance and its
+    field's value. Annotations elsewhere on the page stay, and the page's
+    `/Redact` annotations always go.
+  * **Hidden layers.** Everything in a layer that is off by default is removed
+    from a page with a region, inside the region or not, so that turning the
+    layer on cannot bring the words back. Pass `strip_hidden_layers: false` to
+    `PdfElixide.Editor.apply_redactions/2` to treat those layers like the rest of
+    the page. Hidden text outside the regions then stays in the file, where
+    anyone who turns the layer on can read it.
 
-  * a region from `PdfElixide.Editor.erase_region/3` or
-    `PdfElixide.Editor.erase_regions/3` — the whiteout never appears, so
-    whatever it was covering is visible in the output;
-  * the appearances of `PdfElixide.Editor.flatten_annotations/1` — the
-    annotations are removed from the page either way, so a flattened field's
-    value is lost rather than baked in.
-
-Only the pages the pass actually rewrote are affected, so on a document where
-some pages redact and others do not, an erase can survive on one page and vanish
-on the next.
-
-This matters most for the images and vector graphics above: covering them with
-an erase region is the obvious response to the limit, and it is exactly the
-combination that does not survive. Do the two in separate editors — apply the
-redactions, write, reopen what was written, and erase there, reusing the `span`
-from the example above:
-
-```elixir
-alias PdfElixide.Geometry.Rect
-
-editor = Editor.open!("path/to/report.pdf")
-Editor.add_redaction!(editor, 0, span.page_bbox)
-Editor.apply_redactions!(editor)
-bytes = Editor.to_binary!(editor)
-Editor.close(editor)
-
-written = Document.from_binary!(bytes)
-[%{bbox: %Rect{} = box} | _] = Document.images!(written, 0)
-Document.close(written)
-
-covered = Editor.from_binary!(bytes)
-Editor.erase_region!(covered, 0, box)
-Editor.save!(covered, "clean.pdf")
-Editor.close(covered)
-```
-
-A `PdfElixide.Form.flatten/1` is the exception that does survive, as is the
-redaction block itself, which the pass draws as part of the new content.
-
-## Redacting a page removes every annotation on it
-
-A page that is **actually redacted** is written **without any annotations at
-all** — not only the `/Redact` ones. Links stop working, stamps and notes
-disappear, and form-field widgets go with them, which for a filled form means
-the values stop being visible and stop being editable.
-
-Marking alone is not enough to trigger this, and the distinction matters when
-annotations are what you are trying to remove. A page loses them when the write
-has something to redact it with: a `/Redact` annotation of its own, or a region
-from `PdfElixide.Editor.add_redaction/3` that the pass could apply — see
-[Which pages the pass processes](#which-pages-the-pass-processes). A page that
-was only marked, with neither, keeps every annotation. To drop a page's
-annotations without redacting it, reach for
-`PdfElixide.Editor.flatten_annotations/2` instead, which removes them from any
-page where it can draw at least one.
-
-**This unlinks them; it does not erase them.** The `/Annots` entry goes, so a
-viewer stops showing the annotation and
-`PdfElixide.Document.annotations/2` stops reporting it — but the annotation
-object itself is still written, and a link's URI or a `/FileAttachment`'s bytes
-stay readable to anything that walks the file. Redaction erases *page text*; for
-anything carried by an annotation, rebuild the document from the pages you want.
+The same words can also appear outside the page: in the bookmarks, the document
+information or an attachment. Redaction does not look there; see
+[Sanitizing](#sanitizing) for the last two.
 
 ### Keeping annotation appearances
 
-There is no way to keep some and drop others; the choice is per page. If the
-annotations matter, flatten them first so their appearances survive as page
-content. The workflow depends on whether you are marking or removing text.
-
-#### Cosmetic marking
-
-The next two recipes only paint boxes; covered text stays recoverable.
-
-`PdfElixide.Editor.flatten_annotations/1` can share the editor. Its
-appearances are painted *under* the redaction box, which is where they belong:
+To keep what an annotation or a field shows outside a region, or to redact what
+one shows inside it, flatten first. `PdfElixide.Editor.flatten_annotations/1` and
+`PdfElixide.Form.flatten/1` can share the editor with the redaction, and a
+flattened appearance inside a region is removed:
 
 ```elixir
-"path/to/annotated.pdf"
+alias PdfElixide.Form
+
+"path/to/form.pdf"
 |> Editor.open!()
-|> Editor.flatten_annotations!()
+|> Form.flatten!()
 |> Editor.mark_redactions!(0)
-|> Editor.save!("marked.pdf")
+|> Editor.save!("redacted.pdf")
 |> Editor.close()
 
 #=> :ok
 ```
 
-`PdfElixide.Form.flatten/1` cannot. A form flatten is painted *over* the
-redaction box, so the field appearances cover the very area the box was meant to
-hide, and it needs a write and a reopen in between:
+Flattening in one editor, writing, and redacting the result in another does not
+work the same way: the appearances are then form XObjects of the page, and a
+region over one is refused.
 
-```elixir
-flattened = Editor.open!("path/to/form.pdf")
-Form.flatten!(flattened)
-bytes = Editor.to_binary!(flattened)
-Editor.close(flattened)
+### Where the block lands
 
-bytes
-|> Editor.from_binary!()
-|> Editor.mark_redactions!(0)
-|> Editor.save!("marked.pdf")
-|> Editor.close()
+An unfinished drawing path can extend the overlay beyond the region, even
+across the whole page. An annotation's quadrilateral can appear as two triangles.
+Text removal is unaffected. Render the output to check the result.
 
-#=> :ok
-```
-
-**Only a form flatten can take that detour.** `PdfElixide.Form.flatten/1`
-removes the widgets it flattened and leaves every other annotation in place, so
-the `/Redact` annotations are still there when the written file is reopened.
-`PdfElixide.Editor.flatten_annotations/1` removes the page's annotations
-outright — the `/Redact` ones included — so a document written by it has nothing
-left for `PdfElixide.Editor.mark_redactions/2` to paint, and the second pass
-would produce a file with no box at all.
-
-#### Destructive redaction
-
-Before calling `PdfElixide.Editor.apply_redactions/1`, flatten in a separate
-editor, write the result, and reopen it. An annotation flatten on the same
-editor loses its pending appearances when the destructive pass rewrites the
-page; see
-[It discards other pending overlays on the page](#it-discards-other-pending-overlays-on-the-page).
-
-An annotation flatten removes the `/Redact` annotations too, so queue regions
-with `PdfElixide.Editor.add_redaction/3` on the reopened result. A form flatten
-keeps those annotations, so they can still be marked there. Flattening does not
-make text inside form XObjects removable; the limits under
-[It removes text, and only the text the page draws itself](#it-removes-text-and-only-the-text-the-page-draws-itself)
-still apply.
+An erased region on the same page is drawn above the redaction overlay.
 
 ## What is refused, and why
 
-### Refused by `apply_redactions/1,2`
+A redaction that cannot be carried out in full returns
+`{:error, %PdfElixide.Error{reason: :unsupported}}`, from
+`PdfElixide.Editor.apply_redactions/1` or from the write that would have carried
+it out. Nothing is written.
 
-**An editor opened from an encrypted document.** The call returns
-`{:error, %PdfElixide.Error{reason: :unsupported}}` and removes nothing. Write
-the document out first and redact the result — see
-[What an encrypted source cannot do](encryption.md#what-an-encrypted-source-cannot-do).
-`PdfElixide.Editor.add_redaction/3` is refused the same way, so the error
-arrives when the region is queued. Marking is unaffected:
-`PdfElixide.Editor.mark_redactions/1` draws its overlay rather than reading
-what is beneath it.
+### Content that cannot be removed
 
-**A page whose glyph boundaries cannot be computed.** Simple single-byte fonts
-are redacted, and so are horizontal Identity-H composite (Type 0) fonts, whose
-two-byte codes are their own CIDs. What is refused is the rest: a font the
-page's resources do not define, a vertical Identity-V font, and any composite
-font using a predefined or custom CMap, whose code lengths cannot be
-reconstructed. The call returns
-`{:error, %PdfElixide.Error{reason: :unsupported}}` and removes nothing from
-that page. Nothing here can widen that; measuring a glyph it cannot place would
-produce a page that looks redacted and is not. The error message says
-"composite/Type0" for every one of these routes, an unresolvable font included,
-so it reports that the page could not be measured without identifying which
-route was taken.
+  * **An image, a drawing or a shading** that a region touches: a photograph of a
+    signature, a scan, a chart, and also a rule, a table border or a colored
+    background behind the words.
+  * **A form XObject** a region touches, which is how some producers draw headers,
+    stamps and repeated blocks.
+  * **Text whose position cannot be measured**: a font the page's resources do not
+    define, and composite fonts other than horizontal Identity-H. This refuses
+    the page wherever the region is.
+  * **Content that cannot be read** without guessing.
 
-**A page whose text state a `q`/`Q` restores.** If a page selects a font, size,
-text spacing or line leading inside a `q` … `Q` block and then draws text, or
-moves to a new line, after the restore, the call returns
-`{:error, %PdfElixide.Error{reason: :unsupported}}` and removes nothing from any
-page. Such text cannot be measured reliably, so a region over it could match
-nothing while the call reported success and left the text in place. A page that
-resets what the block changed before drawing is measured correctly and is not
-refused, so this does not reject the ordinary `q … BT /F1 10 Tf … ET Q` shape.
-Unlike the font refusal above, this check runs **before any page is rewritten**,
-so the editor is left untouched and can still be saved or marked.
+The error names what the region covers. Make the region smaller if it reached
+that content by accident. If the content itself is confidential, redact the
+document in the tool that produced it. A scanned page is the usual case: the
+words are in the image, so its text layer cannot be redacted either.
 
-**The font refusal is the one that is per page, and it does not undo the pages
-before it.** Pages are processed in order, so a document whose page 4 is refused
-for its fonts may reach the error with pages 0 to 3 already rewritten in the
-editor. Writing it then produces a partly redacted file — which is worse than
-either outcome, because it looks like the pass succeeded. Treat the error as
-fatal to that editor: close it, reopen the source, and redact again once the
-offending page is dealt with. An incremental save is refused after a failed pass
-too, for the same reason.
+**The refusal stays with the editor.** Every full write fails until the page is
+unmarked with `PdfElixide.Editor.unmark_redactions/2`, which leaves that page
+unredacted, and a region from `PdfElixide.Editor.add_redaction/3` cannot be
+lifted at all. When `PdfElixide.Editor.apply_redactions/2` was given options of
+its own, every marked page has to be unmarked, not only the one that failed.
 
-**A second destructive pass on the same editor.** The call returns
-`{:error, %PdfElixide.Error{reason: :unsupported}}` the second time and
-changes nothing. A second pass does not build on the first, so one with a
-smaller `:edge_padding` could hand back text an earlier one removed — and report
-success. Queue every region before applying, or reopen the source and start
-again.
+**A refused call can already have redacted earlier pages**, and unmarking does
+not bring their content back. That holds for a save, an extraction, a merge or a
+conversion with pending redactions too. Nothing is written, but do not go on
+with the editor: close it and reopen the source.
+
+### A second pass
+
+Redactions are carried out once per editor, by
+`PdfElixide.Editor.apply_redactions/1` or by the first full write, extraction or
+split that includes a page waiting for one. Calling
+`PdfElixide.Editor.apply_redactions/1` or queuing a region afterwards returns
+`{:error, %PdfElixide.Error{reason: :unsupported}}` and changes nothing. Queue
+every region before applying, or write the document and redact the result in a
+new editor.
 
 ### Refused by `sanitize/1,2`
 
 An `/Info` value stored as an indirect object, when sanitizing with
 `:scrub_metadata`. `PdfElixide.Editor.sanitize/1` returns
-`{:error, %PdfElixide.Error{reason: :unsupported}}` and changes nothing.
-Clearing `/Info` replaces the dictionary, but a value held in its own object
-stays there and stays readable, so the scrub would be reported but not
-performed. Sanitize with `scrub_metadata: false` to strip JavaScript and
-attachments anyway, or rewrite the document's metadata before sanitizing. Most
-producers write `/Info` values inline, where this does not arise.
+`{:error, %PdfElixide.Error{reason: :unsupported}}` and changes nothing, because
+the value would stay readable in the written file. Sanitize with
+`scrub_metadata: false` to strip JavaScript and attachments anyway, or rewrite the
+document's metadata before sanitizing. Most producers write `/Info` values
+inline, where this does not arise.
 
 ### Refused on the write afterwards
 
-**An incremental save after a destructive pass.**
-`PdfElixide.Editor.save/3` with `incremental: true` returns
-`{:error, %PdfElixide.Error{reason: :unsupported}}`. An incremental update is
-appended to a verbatim copy of the original file, so it would carry none of the
-removal and leave the content readable while reporting success. Write a full
-rewrite. A *mark* and a queued region are refused too, but the message names
-them rather than the removal, and `PdfElixide.Editor.unmark_redactions/2` lifts
-the mark's refusal where nothing lifts this one.
+**An incremental save**, after any redaction or a sanitization. An update is
+appended to a verbatim copy of the original file, so what was removed would stay
+readable. Write a full rewrite.
 
-**A write with `garbage_collect: false` after a sanitization.**
-`PdfElixide.Editor.save/3` and `PdfElixide.Editor.to_binary/2` both return
-`{:error, %PdfElixide.Error{reason: :unsupported}}`. What
-`PdfElixide.Editor.sanitize/1` removes is only dropped from the file when the
-write collects what nothing references. With collection off, a scrubbed `/Info`,
-JavaScript or file specification can survive in the written bytes while the call
-reports success and `PdfElixide.Editor.metadata/1` answers `nil`. Write with
-garbage collection, the default. This refusal is specific to sanitizing:
-`garbage_collect: false` after `PdfElixide.Editor.apply_redactions/1` is
-allowed, because cleared page content is dropped whatever the setting.
-
-### Indirect content streams
-
-A page storing its content streams in an indirect object that is not itself a
-stream — an array, most often — may be refused when queuing or marking a
-redaction. The error is `{:error, %PdfElixide.Error{reason: :unsupported}}`.
-
-`PdfElixide.Editor.add_redaction/3` refuses such a page whether or not it
-carries annotations, because a queued region reaches only
-`PdfElixide.Editor.apply_redactions/1`, which rebuilds the page from its
-content streams and cannot read any indirect `/Contents` that is not a stream.
-The refusal comes at the queue rather than at the pass, and a region cannot be
-withdrawn once added.
-
-`PdfElixide.Editor.mark_redactions/2` refuses the same shape, but only when the
-page **also** carries redaction annotations. With none there is nothing to draw
-and nothing for a later pass to apply, so marking is harmless; with them neither
-the overlay nor a later pass can reach such a page.
-`PdfElixide.Editor.mark_redactions/1` refuses the whole document rather than
-mark part of it.
-
-Such a page can still be rotated, moved, deleted and saved.
+**A write with `garbage_collect: false`**, after a redaction, with one pending,
+or after a sanitization. Scripts, metadata, form values and annotations are only
+dropped from the file when the write collects what nothing references.
 
 ## Sanitizing
 
-`PdfElixide.Editor.sanitize/1` is the document-level half: it clears `/Info`
-and XMP metadata, document JavaScript, and the embedded-file name tree, and
-returns a `PdfElixide.SanitizeReport`. It touches **no page content** — text,
-images and annotations are left exactly as they are. Like a destructive
-redaction it is immediate, cannot be undone, and refuses an incremental save
-afterwards.
+`PdfElixide.Editor.sanitize/1` is the document-level half: it clears `/Info` and
+XMP metadata, removes the scripts and automatic actions of the document, its
+pages, form fields and links, and removes attachments, including the annotations
+that carry one. It returns a `PdfElixide.SanitizeReport`. Page content and other
+annotations are left as they are. Like
+`PdfElixide.Editor.apply_redactions/1` it is immediate and cannot be undone.
 
-It is a separate call, not a part of the other one:
-`PdfElixide.Editor.apply_redactions/1` scrubs **no** document metadata,
-JavaScript or embedded files, and a document that must give up both needs both.
+It is a separate call, and a document that must give up both needs both:
 
 ```elixir
 alias PdfElixide.Geometry.Rect
@@ -473,39 +230,26 @@ Editor.close(editor)
 ```
 
 `:remove_embedded_files` also discards any file queued with
-`PdfElixide.Editor.embed_file/4` that has not been written yet, so sanitizing
-after attaching one drops it rather than writing it into the "clean" output, and
-`PdfElixide.Editor.embedded_files/1` reports the empty list afterwards. The
-other order works: attaching *after* a sanitize that emptied the name tree
-writes the new file and none of what was removed. See
-[Attachments](editing.md#attachments).
+`PdfElixide.Editor.embed_file/4` that has not been written yet. The other order
+works: attaching *after* a sanitize writes the new file and none of what was
+removed. See [Attachments](editing.md#attachments).
 
-It removes the name tree and **not** a `/FileAttachment` annotation, which keeps
-its own file specification and so keeps its bytes reachable. Nothing here
-removes them: redacting the page and `PdfElixide.Editor.flatten_annotations/1`
-both only unlink the annotation from the page — see
-[Redacting a page removes every annotation on it](#redacting-a-page-removes-every-annotation-on-it)
-— so the attachment stops being offered by a viewer and stays in the file. A
-document that must not carry it has to be rebuilt from the pages you want.
-
-Use it on its own when a document's visible content is fine and only what is
-attached to it is not, and alongside `PdfElixide.Editor.apply_redactions/1`
-whenever both halves matter — neither call does the other's work.
+The write that follows records the time in the document information's
+modification date, and nothing else.
 
 ## Verifying
 
 `PdfElixide.Document.text/1` on the reopened output is the check to reach for
-first, as in the example at the top. It decodes the content streams, so it reads
-the text whatever filter the stream carries.
+first, as in the example at the top: it reads the text whatever compression the
+file uses. Treat a report whose `:glyphs_removed` is zero as a redaction that did
+not happen. The converse does not hold: a count above zero says text was removed
+from *some* page, which on an editor that has deleted pages need not be a page
+the output carries.
 
-**A byte scan of the written file is not a substitute for it.** A page the pass
-rewrote is written with its new stream uncompressed, so a scan does find text
-there — but every page the pass did not reach keeps the filter it arrived with,
-and most PDFs store content `/FlateDecode`-compressed. A `:nomatch` therefore
-cannot tell a redaction that worked from a page that was never marked — the
-failure a report of zeros exists to signal. Run it only on output whose streams
-are uncompressed, and only as a second check. Given an open `editor` after
-a successful destructive pass:
+**A byte scan is only a second check.** Most PDFs store content compressed, and
+`compress: false` does not decompress a page the redaction did not rewrite, so
+`:nomatch` cannot tell a redaction that worked from a page that had none. Given
+an open `editor` after a successful redaction:
 
 ```elixir
 bytes = Editor.to_binary!(editor, compress: false)
@@ -513,17 +257,6 @@ bytes = Editor.to_binary!(editor, compress: false)
 #=> :nomatch
 ```
 
-`compress: false` only keeps this write from compressing streams. It does not
-decompress a stream the source stored compressed, so a `:nomatch` still says
-nothing about a page the pass did not rewrite.
-
-Neither check settles a document you did not produce: text can be present as an
-image — which a destructive pass does not remove at all — and
-`PdfElixide.Document.rects/2` reports where a box was placed rather than what it
-covers. `PdfElixide.Document.images/1` on the reopened output is the check that
-matches that limit: an image still listed there is an image still in the file,
-whatever is painted over it. Render the written result and look at it — see the
-[Rendering](rendering.md) guide — and treat a report whose `:glyphs_removed` is
-zero as a redaction that did not happen. The converse does not hold: a count
-above zero says the pass removed text from *some* processed page, which on an
-editor that has deleted pages need not be a page the output carries.
+Neither check settles a document you did not produce, whose words can also be
+part of an image outside your regions. Render the written result and look at it;
+see the [Rendering](rendering.md) guide.

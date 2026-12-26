@@ -27,6 +27,7 @@ defmodule PdfElixide.UpstreamDriftTest do
   @table_pdf Path.join(@fixtures, "table.pdf")
   @broken_page_pdf Path.join(@fixtures, "broken_page.pdf")
   @fonts_unresolved_pdf Path.join(@fixtures, "fonts_unresolved.pdf")
+  @image_pdf Path.join(@fixtures, "image.pdf")
   @encrypted_pdf Path.join(@fixtures, "encrypted.pdf")
   @encrypted_cleartext_pdf Path.join(@fixtures, "encrypted_cleartext.pdf")
   @html_escaping_pdf Path.join(@fixtures, "html_escaping.pdf")
@@ -1192,6 +1193,21 @@ defmodule PdfElixide.UpstreamDriftTest do
 
         assert page0_fills(editor) == [red, white]
       end
+    end
+
+    test "a region over an image is refused rather than leaving the image" do
+      editor = Editor.open!(@image_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      Editor.add_redaction!(editor, 0, %PdfElixide.Geometry.Rect{
+        x: 0.0,
+        y: 0.0,
+        width: 612.0,
+        height: 792.0
+      })
+
+      assert {:error, %PdfElixide.Error{reason: :unsupported}} = Editor.apply_redactions(editor)
+      assert {:error, %PdfElixide.Error{reason: :unsupported}} = Editor.to_binary(editor)
     end
 
     # Marking a page is not what drops its `/Annots`. `annotations.pdf` has
