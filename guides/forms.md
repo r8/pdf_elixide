@@ -546,6 +546,10 @@ flattening in one session means writing a full rewrite; see
 unflatten; reopen the source if you need an unflattened document. Writing twice
 gives you two flattened files.
 
+**A signed document is not flattened by default**, because that invalidates its
+signatures: the write is refused. See
+[Signed documents](editing.md#signed-documents).
+
 **What is drawn is the field's appearance.** A field you set, or one that has no
 appearance, is drawn from its value with the field's own font size and color, and
 a password field is drawn as asterisks. Any other appearance is copied as it is,

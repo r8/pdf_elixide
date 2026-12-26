@@ -263,8 +263,10 @@ defmodule PdfElixide.Form do
   `t:PdfElixide.Form.Field.value/0`, or text `put_value/3` refuses raises
   `ArgumentError` naming the field. A name the form does not carry — a signature
   field included — is
-  `{:error, %PdfElixide.Error{reason: :not_found}}`, and nothing is written for
-  the other names either.
+  `{:error, %PdfElixide.Error{reason: :not_found}}`, and a field one of the
+  document's signatures locks is `:unsupported` unless
+  `PdfElixide.Editor.allow_invalidating_signatures/1` was called. Nothing is
+  written for the other names either.
 
   The editor is held exclusively while the values are applied, so concurrent
   calls see the form before or after the batch, never partway through it. An
@@ -343,7 +345,8 @@ defmodule PdfElixide.Form do
   of the editor — reopen the source for an unflattened document.
 
   This also removes the AcroForm and all signature fields, so the saved document
-  is unsigned.
+  is unsigned. The write is therefore refused on a signed document until
+  `PdfElixide.Editor.allow_invalidating_signatures/1` is called.
 
   A document carrying no form is not an error.
 

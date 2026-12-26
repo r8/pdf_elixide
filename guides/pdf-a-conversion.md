@@ -73,9 +73,10 @@ write restrictions.
 
 An editor opened with a password converts to an unencrypted document. Pending
 redactions are carried out. Conversion is refused, without changing the editor,
-when the editor has no pages. It is also refused when a pending redaction cannot
-be carried out, and then earlier pages may already be redacted: close the editor
-and reopen the source.
+when the editor has no pages, or when the document is signed and
+`PdfElixide.Editor.allow_invalidating_signatures/1` has not been called. It is
+also refused when a pending redaction cannot be carried out, and then earlier
+pages may already be redacted: close the editor and reopen the source.
 
 ## Embedded fonts
 

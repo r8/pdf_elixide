@@ -784,6 +784,32 @@ defmodule PdfElixide.Editor do
 
   @doc group: "Saving"
   @doc """
+  Allows edits and full rewrites that may invalidate signatures. It also lifts
+  certification and signed-field restrictions for the life of the editor.
+
+  This opt-in is also required for restricted operations when the form cannot
+  be fully read. See [Signed documents](guides/editing.md#signed-documents).
+  """
+  @spec allow_invalidating_signatures(t()) :: {:ok, t()} | {:error, Error.t()}
+  def allow_invalidating_signatures(%__MODULE__{ref: ref} = editor) do
+    case Wrap.call(fn -> Native.editor_allow_invalidating_signatures(ref) end) do
+      {:ok, _} -> {:ok, editor}
+      {:error, _} = err -> err
+    end
+  end
+
+  @doc group: "Saving"
+  @doc """
+  Accepts that edits and writes on this editor may invalidate the document's
+  signatures, raising an error if it fails.
+  """
+  @spec allow_invalidating_signatures!(t()) :: t()
+  def allow_invalidating_signatures!(%__MODULE__{} = editor) do
+    editor |> allow_invalidating_signatures() |> Wrap.unwrap!()
+  end
+
+  @doc group: "Saving"
+  @doc """
   Serializes all in-memory changes into a PDF binary.
 
   The result is a fully self-contained PDF that can be written to disk,

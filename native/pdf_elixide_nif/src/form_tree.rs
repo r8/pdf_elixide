@@ -499,9 +499,11 @@ pub struct Signing {
     // `None` when the tree cannot be read in full and what could be read holds
     // no signature.
     pub signed: Option<bool>,
-    // A signature the writer's own detection misses, so neither its bytes nor
-    // its field locks are protected there.
+    // A signature the writer's own detection misses, or may, so its bytes are
+    // not protected there.
     pub overlooked: bool,
+    // A signature may lock fields that the writer does not know are locked.
+    pub locks_unread: bool,
     // One the writer does see, which makes it append to the signed bytes.
     pub kept: bool,
 }
@@ -510,8 +512,9 @@ pub fn signing(doc: &PdfDocument) -> Signing {
     let strict = walk(doc, Strictness::Strict);
     let readable = strict.is_ok();
     let walked = strict
-        .or_else(|_| walk(doc, Strictness::Tolerant))
+        .or_else(|_| walk(doc, Strictness::Partial))
         .unwrap_or_default();
+    let hidden = walked.incomplete && holds_byte_range(doc);
 
     let catalog = doc.catalog().ok();
     let perms = catalog
@@ -526,18 +529,25 @@ pub fn signing(doc: &PdfDocument) -> Signing {
     let certified = named("DocMDP").is_some_and(|value| covers_bytes(doc, value));
     let usage_rights = [named("UR3"), named("UR")];
 
-    let mut overlooked = false;
+    let mut overlooked = hidden;
     let mut kept = certified;
-    for (position, (value, _)) in walked.signature_values.iter().enumerate() {
+    let certifies = named("DocMDP").filter(|_| certified);
+    let mut locks_unread = hidden
+        || certifies.is_some_and(|value| {
+            !walked.signature_values.iter().any(|(v, _)| v == value)
+                && (walked.incomplete || has_field_lock(doc, value))
+        });
+    for (position, (value, field)) in walked.signature_values.iter().enumerate() {
         if usage_rights.contains(&Some(value)) || !covers_bytes(doc, value) {
             continue;
         }
 
-        let seen = named("DocMDP") == Some(value)
-            || match value.as_reference() {
-                Some(value_ref) => walked.writer_refs.contains(&value_ref),
-                None => walked.writer_direct.contains(&position),
-            };
+        let walked_to = match value.as_reference() {
+            Some(value_ref) => walked.writer_refs.contains(&value_ref),
+            None => walked.writer_direct.contains(&position),
+        };
+        let seen = walked_to || named("DocMDP") == Some(value);
+        locks_unread |= !walked_to || !reads_locks(doc, value, *field);
         overlooked |= !seen;
         kept |= seen;
     }
@@ -551,8 +561,79 @@ pub fn signing(doc: &PdfDocument) -> Signing {
     Signing {
         signed,
         overlooked,
+        locks_unread,
         kept,
     }
+}
+
+// The transforms of a signature dictionary as (method, parameters), unresolved.
+fn transforms(doc: &PdfDocument, value: &Object) -> Vec<(Option<Object>, Option<Object>)> {
+    let Some(Object::Dictionary(signature)) = resolve(doc, value) else {
+        return Vec::new();
+    };
+    let Some(Object::Array(references)) =
+        signature.get("Reference").and_then(|raw| resolve(doc, raw))
+    else {
+        return Vec::new();
+    };
+
+    references
+        .iter()
+        .filter_map(|raw| match resolve(doc, raw)? {
+            Object::Dictionary(dict) => Some((
+                dict.get("TransformMethod").cloned(),
+                dict.get("TransformParams").cloned(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn has_field_lock(doc: &PdfDocument, value: &Object) -> bool {
+    transforms(doc, value).iter().any(|(method, _)| {
+        method
+            .as_ref()
+            .and_then(|method| resolve(doc, method))
+            .is_some_and(|method| method.as_name() == Some("FieldMDP"))
+    })
+}
+
+// The writer reads a lock only where its method and action stand in place.
+fn reads_locks(doc: &PdfDocument, value: &Object, field: Option<ObjectRef>) -> bool {
+    let readable = |lock: Option<Object>| {
+        matches!(
+            lock.as_ref()
+                .and_then(Object::as_dict)
+                .and_then(|lock| lock.get("Action"))
+                .and_then(Object::as_name),
+            Some("All" | "Include" | "Exclude")
+        )
+    };
+
+    let transforms_read = transforms(doc, value).into_iter().all(|(method, params)| {
+        let method = match method {
+            Some(Object::Reference(_)) => return false,
+            method => method,
+        };
+
+        method.as_ref().and_then(Object::as_name) != Some("FieldMDP")
+            || readable(params.and_then(|params| resolve(doc, &params)))
+    });
+    let field_read = field
+        .and_then(|field| doc.load_object(field).ok())
+        .as_ref()
+        .and_then(Object::as_dict)
+        .and_then(|field| field.get("Lock"))
+        .is_none_or(|lock| readable(resolve(doc, lock)));
+
+    transforms_read && field_read
+}
+
+// A signature's bytes are covered in place, so it is never compressed away.
+fn holds_byte_range(doc: &PdfDocument) -> bool {
+    doc.source_bytes().map_or(true, |bytes| {
+        bytes.windows(10).any(|window| window == b"/ByteRange")
+    })
 }
 
 fn covers_bytes(doc: &PdfDocument, value: &Object) -> bool {
@@ -656,11 +737,15 @@ const WRITER_DEPTH: usize = 32;
 enum Strictness {
     Strict,
     Tolerant,
+    // Tolerant, and steps over what the other two refuse to walk.
+    Partial,
 }
 
 // What one walk of the field tree yields, keyed by object reference.
 #[derive(Debug, Default, PartialEq)]
 struct Walked {
+    // Whether a partial walk left part of the tree unread.
+    incomplete: bool,
     // Whether any field's effective `/FT` is `/Sig`.
     has_signature_field: bool,
     // Effective `/V` values in the document order `Signature.list/1` reports,
@@ -710,7 +795,7 @@ fn walk(doc: &PdfDocument, strictness: Strictness) -> Result<Walked, Refused> {
         // The signature listing reads no widget, so the strict walk skips it.
         widget_pages: match strictness {
             Strictness::Tolerant => widget_pages(doc),
-            Strictness::Strict => HashMap::new(),
+            Strictness::Strict | Strictness::Partial => HashMap::new(),
         },
         visits: 0,
     };
@@ -727,7 +812,7 @@ fn walk(doc: &PdfDocument, strictness: Strictness) -> Result<Walked, Refused> {
 fn root_fields(doc: &PdfDocument, strictness: Strictness) -> Result<Option<Vec<Object>>, Refused> {
     let unreadable = || match strictness {
         Strictness::Strict => Err(Refused::Unreadable),
-        Strictness::Tolerant => Ok(None),
+        Strictness::Tolerant | Strictness::Partial => Ok(None),
     };
 
     let Ok(catalog) = doc.catalog() else {
@@ -866,7 +951,7 @@ impl Walker<'_> {
             Some(resolved) => Ok(Some(resolved)),
             None => match self.strictness {
                 Strictness::Strict => Err(Refused::Unreadable),
-                Strictness::Tolerant => Ok(None),
+                Strictness::Tolerant | Strictness::Partial => Ok(None),
             },
         }
     }
@@ -988,6 +1073,11 @@ impl Walker<'_> {
         inherited: Inherited<'_>,
         depth: usize,
     ) -> Result<(), Refused> {
+        let partial = self.strictness == Strictness::Partial;
+        if partial && (depth >= MAX_FIELD_DEPTH || self.budget == 0) {
+            self.walked.incomplete = true;
+            return Ok(());
+        }
         if depth >= MAX_FIELD_DEPTH {
             return Err(Refused::TooDeep);
         }
@@ -998,6 +1088,9 @@ impl Walker<'_> {
 
         if let Some(obj_ref) = obj_ref {
             if self.path.contains(&obj_ref) {
+                if partial {
+                    return Ok(());
+                }
                 return Err(Refused::Cycle);
             }
 
@@ -1030,7 +1123,7 @@ impl Walker<'_> {
         let Some(dict) = field.as_dict() else {
             return match self.strictness {
                 Strictness::Strict => Err(Refused::Unreadable),
-                Strictness::Tolerant => Ok(()),
+                Strictness::Tolerant | Strictness::Partial => Ok(()),
             };
         };
 

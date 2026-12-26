@@ -1243,6 +1243,38 @@ defmodule PdfElixide.FormTest do
   end
 
   describe "put_values/2" do
+    test "refuses every field when a signature's locks cannot be checked" do
+      editor = Editor.from_binary!(field_locked_pdf("8 0 R"))
+      on_exit(fn -> Editor.close(editor) end)
+
+      assert {:error, %Error{reason: :unsupported}} = Form.put_value(editor, "second", "x")
+
+      assert {:error, %Error{reason: :unsupported}} =
+               Form.put_values(editor, [{"first", "x"}, {"second", "x"}])
+
+      refute Editor.modified?(editor)
+
+      Editor.allow_invalidating_signatures!(editor)
+      assert {:ok, _} = Form.put_value(editor, "second", "x")
+    end
+
+    test "applies nothing when a signature locks one of the fields" do
+      editor = Editor.from_binary!(field_locked_pdf())
+      on_exit(fn -> Editor.close(editor) end)
+      values = [{"first", "changed"}, {"second", "rejected"}]
+
+      assert {:error, %Error{reason: :unsupported, message: message}} =
+               Form.put_values(editor, values)
+
+      assert message =~ "second"
+      assert Form.value!(editor, "first") == "a"
+      refute Editor.modified?(editor)
+
+      Editor.allow_invalidating_signatures!(editor)
+      assert {:ok, _} = Form.put_values(editor, values)
+      assert Form.value!(editor, "second") == "rejected"
+    end
+
     test "refuses text a PDF reader would decode as other characters, writing nothing" do
       editor = Editor.open!(@form_pdf)
       before = Form.fields!(editor)
@@ -2038,5 +2070,24 @@ defmodule PdfElixide.FormTest do
 
       assert Editor.flatten_warnings!(editor) == []
     end
+  end
+
+  # Two text fields, and a signature whose FieldMDP transform locks `second`.
+  defp field_locked_pdf(type \\ "/Sig") do
+    objects = [
+      "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R] >> >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+      "<< /FT /Tx /T (first) /V (a) >>",
+      "<< /FT /Tx /T (second) /V (b) >>",
+      "<< /FT #{type} /T (signature) /V 7 0 R >>",
+      "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached " <>
+        "/ByteRange [0 10 20 10] /Contents <00> /Reference [<< /Type /SigRef " <>
+        "/TransformMethod /FieldMDP /TransformParams << /Type /TransformParams " <>
+        "/Action /Include /Fields [(second)] /V /1.2 >> >>] >>",
+      "/Sig"
+    ]
+
+    RawPdf.build(objects)
   end
 end

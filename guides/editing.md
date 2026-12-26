@@ -26,6 +26,52 @@ Use `PdfElixide.Editor.save/3` with its default `incremental: false`, or
 leaves the editor open for further changes; `PdfElixide.Editor.close/1` discards
 any unsaved edits.
 
+### Signed documents
+
+**Saving a signed document defaults to an incremental update** to preserve
+the signed bytes. The update ignores `:compress` and `:garbage_collect`.
+
+```elixir
+"path/to/signed.pdf"
+|> Editor.open!()
+|> PdfElixide.Form.put_value!("comments", "Received")
+|> Editor.save!("commented.pdf")
+|> Editor.close()
+```
+
+Edits an update cannot carry, listed under
+[Incremental saves](#incremental-saves), make the save return
+`{:error, %PdfElixide.Error{reason: :unsupported}}`, as does `:encryption`.
+Merging into a signed document and converting one to PDF/A are refused when you
+call them, and so is setting a field that a certification or a signed field's
+lock protects.
+
+**A few signed documents store their signature field, or the list of fields it
+locks, in a way a default save cannot keep or check.** Saving one, or setting any
+of its fields, is refused. Pass
+`incremental: true` to save its document information with the signature intact.
+
+To go ahead and lose the signatures, call
+`PdfElixide.Editor.allow_invalidating_signatures/1`. It lasts for the life of
+the editor, and the saves after it are full rewrites again:
+
+```elixir
+"path/to/signed.pdf"
+|> Editor.open!()
+|> Editor.allow_invalidating_signatures!()
+|> Editor.set_rotation!(0, 90)
+|> Editor.save!("rotated.pdf")
+|> Editor.close()
+```
+
+The signature fields stay in the output, and
+`PdfElixide.Signature.verify/2` no longer accepts them. Writing part of a
+document to a new file, as `PdfElixide.Editor.extract_pages/2` does, needs no
+such call.
+
+A save that keeps the signatures is an incremental one, so
+`PdfElixide.Editor.modified?/1` stays `true` after it.
+
 ### Incremental saves
 
 Pass `incremental: true` to `PdfElixide.Editor.save/3` or
