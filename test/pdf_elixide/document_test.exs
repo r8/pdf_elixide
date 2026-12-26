@@ -605,6 +605,11 @@ defmodule PdfElixide.DocumentTest do
       assert html =~ "<h1>Chapter One</h1>"
     end
 
+    test "returns {:error, :encrypted} for a document opened without its password" do
+      doc = Document.open!(@encrypted_pdf)
+      assert {:error, %Error{reason: :encrypted}} = Document.to_html(doc)
+    end
+
     test "returns {:error, reason} for a closed document" do
       doc = Document.open!(@valid_pdf)
       Document.close(doc)
@@ -924,6 +929,11 @@ defmodule PdfElixide.DocumentTest do
 
       assert Document.to_plain_text!(doc) ==
                Enum.map_join(doc, "\n\n---\n\n", &Page.to_plain_text!/1)
+    end
+
+    test "returns {:error, :encrypted} for a document opened without its password" do
+      doc = Document.open!(@encrypted_pdf)
+      assert {:error, %Error{reason: :encrypted}} = Document.to_plain_text(doc)
     end
 
     test "returns {:error, reason} for a closed document" do
@@ -1905,6 +1915,16 @@ defmodule PdfElixide.DocumentTest do
     test "raises FunctionClauseError for a non-binary pattern" do
       doc = Document.open!(@valid_pdf)
       assert_raise FunctionClauseError, fn -> Document.search(doc, untyped(:page)) end
+    end
+
+    test "returns {:error, :encrypted} for a document that was never authenticated" do
+      doc = Document.open!(@encrypted_pdf)
+      assert {:error, %Error{reason: :encrypted}} = Document.search(doc, "Page")
+
+      # A second handle, deliberately: the same-handle sequence is a different
+      # claim and `describe "authenticate/2"` makes it.
+      authenticated = Document.open!(@encrypted_pdf, password: "secret")
+      assert {:ok, [_ | _]} = Document.search(authenticated, "Page")
     end
 
     test "reports an unparseable pattern on a document with no pages" do
