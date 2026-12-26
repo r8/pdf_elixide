@@ -54,12 +54,12 @@ defmodule PdfElixide.Editor do
 
   ## Redaction
 
-  `mark_redactions/1,2` schedules the page's `/Redact` annotations to be painted
-  over when the document is written — **cosmetic only**, the text stays
-  extractable. `apply_redactions/1,2` removes covered *text* from the page's
-  streams immediately and irreversibly, leaving covered images and vector
-  graphics in the file. `sanitize/1,2` separately strips document-level metadata,
-  JavaScript and attachments without changing page content. See the
+  `mark_redactions/1,2` removes the text under a page's `/Redact` annotations
+  when the document is written, and `add_redaction/3,4` does the same for a
+  rectangle of your own. `apply_redactions/1,2` removes it at once and reports
+  what went. A region over an image, a drawing or text that cannot be measured
+  is refused rather than covered up. `sanitize/1,2` separately strips
+  document-level metadata, JavaScript and attachments. See the
   [Redaction](guides/redaction.md) guide for workflows and limitations.
 
   ## Encryption
@@ -1375,8 +1375,8 @@ defmodule PdfElixide.Editor do
 
   @doc group: "Redaction"
   @doc """
-  Marks every page so its redaction annotations are painted over when the
-  document is written, and returns the editor.
+  Marks every page so the text under its redaction annotations is removed when
+  the document is written, and returns the editor.
 
   Equivalent to `mark_redactions/2` on each page.
   """
@@ -1399,25 +1399,15 @@ defmodule PdfElixide.Editor do
 
   @doc group: "Redaction"
   @doc """
-  Marks the page at the given zero-based index so each of its `/Redact`
-  annotations is painted over when the document is written, and returns the
-  editor.
+  Marks a zero-based page for redaction and returns the editor. The next full
+  write, `extract_pages/2` or `merge/2` applies its `/Redact` annotations with
+  default settings. A page without redaction annotations is written as is.
 
-  **This is not redaction.** The annotation's rectangle is filled with its
-  `/IC` color, or black if it declares none, over the existing page content —
-  the covered text and images remain in the written file and
-  `PdfElixide.Document.text/1` still returns the covered words. Use
-  `apply_redactions/1,2` to remove covered page text.
-
-  The mark is deferred: nothing happens until the next full write, `save/3`
-  without `:incremental` or `to_binary/2`. An incremental `save/3` is refused
-  while the mark is pending, since it could only write the original back
-  unmarked. `unmark_redactions/2` takes the mark back, and with it the refusal.
-
-  A page with no redaction annotations is marked and paints nothing. A page that
-  has them writes **without any annotations at all** — links and form widgets go
-  with them — so read the [Redaction](guides/redaction.md) guide before marking a
-  page whose annotations matter.
+  A pending mark blocks incremental saves. If the content cannot be redacted,
+  the write returns `{:error, %PdfElixide.Error{reason: :unsupported}}`. See
+  [What is refused, and why](guides/redaction.md#what-is-refused-and-why).
+  Use `unmark_redactions/2` to withdraw the mark or `apply_redactions/1,2` to
+  apply redactions immediately and get a report.
 
   Returns `{:error, %PdfElixide.Error{reason: :out_of_range}}` if the page does
   not exist.
@@ -1540,35 +1530,23 @@ defmodule PdfElixide.Editor do
 
   @doc group: "Redaction"
   @doc """
-  Queues `rect` on the page at the given zero-based index for removal by
-  `apply_redactions/1,2`, and returns the editor.
+  Queues `rect` on a zero-based page and returns the editor. The next full
+  write or `apply_redactions/1,2` redacts the region and applies the page's
+  `/Redact` annotations.
 
-  `fill` is the color of the block drawn over the cleared area, each component
-  between `0.0` and `1.0`; `nil` uses black, or the `:default_fill` given to
-  `apply_redactions/2`.
+  Pass a rectangle in raw, unrotated page space. Reversed corners are
+  normalized. See [Rotated pages and extracted geometry](guides/page-geometry.md#rotated-pages-and-extracted-geometry).
+  `fill` sets the overlay color. `nil` uses black or the `:default_fill` passed
+  to `apply_redactions/2`.
 
-  `rect` is in raw, unrotated page space, as returned by
-  `PdfElixide.Document.chars/1`, `PdfElixide.Document.spans/1` and
-  `PdfElixide.Document.paths/1`. For other extractors, see
-  [Rotated pages and extracted geometry](guides/page-geometry.md#rotated-pages-and-extracted-geometry);
-  a rectangle in the wrong frame is accepted without error.
+  Queuing blocks incremental saves and cannot be undone. Reopen the source to
+  withdraw a region. If it cannot be redacted, later writes also fail. See
+  [Queuing your own regions](guides/redaction.md#queuing-your-own-regions).
 
-  **Saving alone does not apply the queued rectangle.** Queuing also marks the
-  page: if it has `/Redact` annotations, a full write paints their rectangles
-  and removes all annotations. Without them, the mark changes nothing.
-  See [Queuing your own regions](guides/redaction.md#queuing-your-own-regions).
-
-  **A queued region cannot be withdrawn**, including with `unmark_redactions/2`.
-  Reopen the source to start again. An incremental `save/3` is refused for the
-  life of the editor from the first queued region, since nothing can take it
-  back; see [Saving edits](guides/editing.md#saving-edits).
-
-  Reversed corners are normalized. A rectangle whose corners do not fit a 32-bit
-  float raises `ArgumentError`, and so does a `fill` component outside
-  `0.0..1.0`. Returns `{:error, %PdfElixide.Error{reason: :out_of_range}}` if
-  the page does not exist, and
-  `{:error, %PdfElixide.Error{reason: :unsupported}}` once `apply_redactions/1,2`
-  or a write has carried out redactions on the editor.
+  Raises `ArgumentError` if the corners do not fit a 32-bit float or a color
+  component falls outside `0.0..1.0`. Returns
+  `{:error, %PdfElixide.Error{reason: :out_of_range}}` for a missing page, or
+  `{:error, %PdfElixide.Error{reason: :unsupported}}` after a redaction pass.
   """
   @spec add_redaction(t(), non_neg_integer(), Rect.t(), RGB.t() | nil) ::
           {:ok, t()} | {:error, Error.t()}
@@ -1595,50 +1573,32 @@ defmodule PdfElixide.Editor do
 
   @doc group: "Redaction"
   @doc """
-  Removes the text under every redaction in the document, and returns a
-  `PdfElixide.RedactionReport`. Glyphs whose boxes touch a region are deleted and
-  a block is drawn over the cleared area.
+  Removes text under all queued regions and `/Redact` annotations, including
+  on unmarked pages, and returns a `PdfElixide.RedactionReport`.
 
-  It covers every region queued with `add_redaction/3,4` and every page with
-  `/Redact` annotations, **whether or not the page is marked**. A deleted page's
-  regions still count in the report.
+  The pass is immediate and irreversible. Queue all regions first. Only one
+  pass is allowed per editor, and a write that applies redactions counts.
 
-  **Immediate and irreversible.** The call rewrites content in the editor, which
-  still has to be written out. Queue every region first: only one pass is allowed
-  per editor, and a write with redactions pending counts as one. A second returns
-  `{:error, %PdfElixide.Error{reason: :unsupported}}`.
-
-  `/ActualText` for the removed words goes too, as does every annotation that
-  touches a region. Metadata, JavaScript, embedded files and bookmarks are left
-  alone; see `sanitize/1,2` for the first three. An unfinished path can extend
-  the block beyond its rectangle; see
-  [Where the block lands](guides/redaction.md#where-the-block-lands).
-
-  Returns `{:error, %PdfElixide.Error{reason: :unsupported}}` if a region covers
-  an image, a drawing or a form XObject, or if a page's text cannot be measured.
-  **Writes of the editor fail after such an error too**: close it and reopen the
-  source. See
+  A second pass or content that cannot be removed returns
+  `{:error, %PdfElixide.Error{reason: :unsupported}}`. After a refusal over
+  page content, close the editor and reopen the source. See
   [What is refused, and why](guides/redaction.md#what-is-refused-and-why) and
-  [Verifying](guides/redaction.md#verifying).
+  [Verifying](guides/redaction.md#verifying). Use `sanitize/1,2` to also remove
+  metadata, scripts and attachments.
 
   ## Options
 
     * `:edge_padding` — how far past a region's edge to clear, in points, as a
       floor on a proportional padding. Must be a non-negative number. Defaults
       to `0.5`.
-    * `:default_fill` — the `PdfElixide.Color.RGB` drawn over a region queued
-      with `add_redaction/3,4` and given no `fill`. Each component must be
-      between `0.0` and `1.0`. Defaults to black. It never reaches a region
-      taken from a `/Redact` annotation: that carries a color of its own,
-      its `/IC` or black where it declares none.
-    * `:draw_default_overlay` — draw `:default_fill` over such a region at all.
-      `false` leaves the cleared area blank. The same scope: an annotation's
-      region is painted either way. Defaults to `true`.
-    * `:strip_hidden_layers` — also remove everything in layers that are off by
-      default from the pages with a region, inside it or not, so that turning
-      the layer on cannot bring the words back. With `false` a hidden layer is
-      treated like the rest of the page, so hidden text outside the regions
-      stays in the file. Defaults to `true`.
+    * `:default_fill` — overlay color for regions queued without a `fill`.
+      Takes a `PdfElixide.Color.RGB` with components in `0.0..1.0`. Defaults to
+      black. An annotation uses its own `/IC` or black.
+    * `:draw_default_overlay` — paint the default fill. Defaults to `true`.
+      Annotation regions are always painted.
+    * `:strip_hidden_layers` — remove layers that are off by default from pages
+      with a region. Defaults to `true`. With `false`, hidden content outside the
+      regions stays readable.
 
   """
   @spec apply_redactions(t(), redaction_opts()) ::

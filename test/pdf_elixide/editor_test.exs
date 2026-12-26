@@ -29,7 +29,9 @@ defmodule PdfElixide.EditorTest do
   @attachments_cyclic_pdf Path.join(@fixtures, "attachments_cyclic.pdf")
   @metadata_pdf Path.join(@fixtures, "metadata.pdf")
   @redact_pdf Path.join(@fixtures, "redact.pdf")
+  @redact_indirect_pdf Path.join(@fixtures, "redact_indirect_contents.pdf")
   @redact_unreadable_contents_pdf Path.join(@fixtures, "redact_unreadable_contents.pdf")
+  @redact_unreadable_annotated_pdf Path.join(@fixtures, "redact_unreadable_annotated.pdf")
   @redact_unknown_font_pdf Path.join(@fixtures, "redact_unknown_font.pdf")
   @sanitize_pdf Path.join(@fixtures, "sanitize.pdf")
   @redact_partial_pdf Path.join(@fixtures, "redact_partial.pdf")
@@ -1853,6 +1855,18 @@ defmodule PdfElixide.EditorTest do
       end
     end
 
+    test "a pending redaction is carried out by the merge" do
+      editor = Editor.open!(@redact_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+      Editor.add_redaction!(editor, 1, %Rect{x: 95.0, y: 695.0, width: 155.0, height: 30.0})
+
+      Editor.merge!(editor, @fonts_pdf)
+
+      assert Editor.page_count!(editor) == 4
+      assert page_text(editor, 1) == ""
+      refute Editor.marked_for_redaction?(editor, 1)
+    end
+
     test "merges a document that opens without a password" do
       editor = Editor.open!(@valid_pdf)
       on_exit(fn -> Editor.close(editor) end)
@@ -3051,6 +3065,38 @@ defmodule PdfElixide.EditorTest do
       assert rects == [{@redact_rect, @red}]
     end
 
+    test "removes the covered text from the written bytes" do
+      editor = Editor.open!(@redact_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      Editor.mark_redactions!(editor, 0)
+      bytes = Editor.to_binary!(editor, compress: false)
+
+      assert :binary.match(bytes, "Secret") == :nomatch
+      assert page_text(editor, 0) == "Kept"
+    end
+
+    test "removes the redaction annotations and keeps the rest" do
+      editor = Editor.open!(@redact_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      doc = Document.open!(@redact_pdf)
+
+      assert doc |> Document.annotations!(0) |> Enum.map(& &1.subtype) == [
+               :redact,
+               :redact,
+               :link
+             ]
+
+      Document.close(doc)
+
+      Editor.mark_redactions!(editor, 0)
+
+      written = written(editor)
+      assert [%{subtype: :link}] = Document.annotations!(written, 0)
+      Document.close(written)
+    end
+
     test "leaves an unmarked page alone" do
       editor = Editor.open!(@redact_pdf)
       on_exit(fn -> Editor.close(editor) end)
@@ -3083,11 +3129,33 @@ defmodule PdfElixide.EditorTest do
       assert {:error, %Error{reason: :closed}} = Editor.mark_redactions(editor, 0)
     end
 
+    test "removes text from a page whose content streams are an indirect array" do
+      editor = Editor.open!(@redact_indirect_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+      plain = Document.open!(@redact_indirect_pdf)
+      before = Document.text!(plain, 0)
+      Document.close(plain)
+      assert before =~ "Indirect"
+
+      Editor.mark_redactions!(editor, 0)
+
+      refute page_text(editor, 0) == before
+    end
+
     test "allows an indirect content array on a page with no redaction annotations" do
       editor = Editor.open!(@indirect_contents_pdf)
       on_exit(fn -> Editor.close(editor) end)
 
       assert {:ok, ^editor} = Editor.mark_redactions(editor, 0)
+    end
+
+    test "a /Contents that is not a stream leaves nothing to remove" do
+      editor = Editor.open!(@redact_unreadable_annotated_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      Editor.mark_redactions!(editor, 0)
+
+      assert page_text(editor, 0) == ""
     end
 
     # A page carrying no redaction annotation produces no overlay and contributes
@@ -3121,6 +3189,16 @@ defmodule PdfElixide.EditorTest do
       editor |> Editor.delete_page!(0) |> Editor.mark_redactions!()
 
       assert Editor.marked_for_redaction?(editor, 0)
+    end
+
+    test "removes the covered text from every page on the next write" do
+      editor = Editor.open!(@redact_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      Editor.mark_redactions!(editor)
+
+      assert page_text(editor, 0) == "Kept"
+      assert page_text(editor, 1) == "Second"
     end
   end
 
@@ -3236,6 +3314,19 @@ defmodule PdfElixide.EditorTest do
       assert Editor.modified?(editor)
     end
 
+    test "removes the covered text on the next write" do
+      editor = Editor.open!(@redact_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      region = %Rect{x: 95.0, y: 695.0, width: 155.0, height: 30.0}
+      Editor.add_redaction!(editor, 1, region, @red)
+
+      assert :binary.match(Editor.to_binary!(editor, compress: false), "Second") == :nomatch
+      doc = written(editor)
+      assert doc |> Document.rects!(1) |> Enum.map(&{&1.bbox, &1.fill_color}) == [{region, @red}]
+      Document.close(doc)
+    end
+
     test "normalizes reversed corners" do
       editor = Editor.open!(@redact_pdf)
       on_exit(fn -> Editor.close(editor) end)
@@ -3286,6 +3377,17 @@ defmodule PdfElixide.EditorTest do
 
       assert {:error, %Error{reason: :out_of_range}} =
                Editor.add_redaction(editor, 2, @redact_rect)
+    end
+
+    test "marks the page, so a write applies its own redaction annotations too" do
+      editor = Editor.open!(@redact_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      # Page 0 carries `/Redact` annotations; page 1 carries none.
+      Editor.add_redaction!(editor, 0, %Rect{x: 0.0, y: 0.0, width: 10.0, height: 10.0}, @red)
+
+      assert Editor.marked_for_redaction?(editor, 0)
+      assert page_text(editor, 0) == "Kept"
     end
 
     test "raises for a fill component outside 0.0..1.0" do
