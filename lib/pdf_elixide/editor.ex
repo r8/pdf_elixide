@@ -1120,8 +1120,9 @@ defmodule PdfElixide.Editor do
 
   A merge incorporates pending edits into the combined document. Afterwards,
   `modified?/1` reports `true` until the next full write, and an incremental
-  save is refused. A document that needs a password returns `:encrypted`. A
-  refusal leaves the editor unchanged, except one over a pending redaction. See
+  save is refused. A document that needs a password returns `:encrypted`, and one
+  whose pages link to each other `:unsupported`. A refusal leaves the editor
+  unchanged, except one over a pending redaction. See
   [Merging documents](guides/merging-and-splitting.md#merging-documents) for the
   complete behavior and limitations.
 

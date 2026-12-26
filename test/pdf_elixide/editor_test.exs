@@ -1596,6 +1596,12 @@ defmodule PdfElixide.EditorTest do
 
     defp source_texts(path), do: binary_texts(File.read!(path))
 
+    defp editor_of(path) do
+      editor = Editor.open!(path)
+      on_exit(fn -> Editor.close(editor) end)
+      editor
+    end
+
     test "appends every page of a file, returning the same editor" do
       editor = Editor.open!(@valid_pdf)
       on_exit(fn -> Editor.close(editor) end)
@@ -1787,12 +1793,169 @@ defmodule PdfElixide.EditorTest do
       end
     end
 
-    # Pages naming other pages, threads and form fields from annotations,
-    # actions and `/SeparationInfo`.
+    test "refuses a page whose links go to other pages or named destinations" do
+      for name <- ["merge_page_references.pdf", "merge_indirect_destinations.pdf"] do
+        editor = Editor.open!(@fonts_pdf)
+        on_exit(fn -> Editor.close(editor) end)
+
+        assert {:error, %Error{reason: :unsupported, message: message}} =
+                 Editor.merge(editor, Path.join(@fixtures, name))
+
+        assert message =~ "has a link or action that goes to"
+        assert Editor.page_count!(editor) == 2
+        refute Editor.modified?(editor)
+      end
+    end
+
+    test "refuses a link to another page, and keeps one to its own page" do
+      link = fn page ->
+        "<< /Type /Annot /Subtype /Link /Rect [10 10 35 35] /Dest [#{page} 0 R /Fit] >>"
+      end
+
+      two_pages = fn target ->
+        RawPdf.build([
+          "<< /Type /Catalog /Pages 2 0 R >>",
+          "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+          "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [5 0 R] >>",
+          "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+          link.(target)
+        ])
+      end
+
+      editor = Editor.open!(@valid_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      assert {:error, %Error{reason: :unsupported}} = Editor.merge_binary(editor, two_pages.(4))
+      assert Editor.page_count!(editor) == 3
+
+      # Taken one page at a time, the link is given up instead.
+      source = Editor.from_binary!(two_pages.(4))
+      on_exit(fn -> Editor.close(source) end)
+      Editor.merge_binary!(editor, Editor.extract_pages!(source, [0]))
+      assert Editor.page_count!(editor) == 4
+
+      Editor.merge_binary!(editor, two_pages.(3))
+      written = Document.from_binary!(Editor.to_binary!(editor))
+      on_exit(fn -> Document.close(written) end)
+
+      assert [%{destination: {:explicit, 4, "Fit", _}}] = Document.annotations!(written, 4)
+    end
+
+    test "refuses a form action that would reach the other document's fields" do
+      field = fn name ->
+        "<< /T (#{name}) /FT /Tx /V (#{name}) /Type /Annot /Subtype /Widget " <>
+          "/Rect [80 40 150 90] /P 3 0 R >>"
+      end
+
+      button = fn action ->
+        "<< /Type /Annot /Subtype /Link /Rect [100 200 150 220] /A << #{action} >> >>"
+      end
+
+      form = fn name, action ->
+        RawPdf.page("", "/AcroForm << /Fields [5 0 R] >>", "/Annots [5 0 R 6 0 R]", [
+          field.(name),
+          button.(action)
+        ])
+      end
+
+      plain = "/S /URI /URI (https://example.com)"
+      submit = "/S /SubmitForm /F (https://example.com/form)"
+
+      merge = fn own, incoming ->
+        editor = Editor.from_binary!(own)
+        on_exit(fn -> Editor.close(editor) end)
+        {Editor.merge_binary(editor, incoming), Editor.page_count!(editor)}
+      end
+
+      for action <- [
+            submit,
+            "/S /ResetForm",
+            "/S /ResetForm /Fields [5 0 R] /Flags 1",
+            "/S /ImportData /F (values.fdf)",
+            "/S /ResetForm /Fields [(mine)]",
+            "/S /Hide /T (mine)"
+          ] do
+        assert {{:error, %Error{reason: :unsupported, message: message}}, 1} =
+                 merge.(form.("mine", plain), form.("theirs", action))
+
+        assert message =~ "act on the other's fields"
+      end
+
+      # This document's own action would take in the merged fields.
+      assert {{:error, %Error{reason: :unsupported}}, 1} =
+               merge.(form.("mine", submit), form.("theirs", plain))
+
+      for action <- [
+            plain,
+            "/S /ResetForm /Fields [5 0 R]",
+            "/S /ResetForm /Fields [(theirs)]",
+            "/S /Hide /T (theirs)"
+          ] do
+        assert {{:ok, _}, 2} = merge.(form.("mine", plain), form.("theirs", action))
+      end
+
+      # No fields for the action to reach.
+      assert {{:ok, _}, 2} = merge.(RawPdf.page("", "", "", []), form.("theirs", submit))
+    end
+
+    test "refuses a field shown on several pages, not a form spread over them" do
+      two_pages = fn fields, annots, objects ->
+        {first, second} = annots
+
+        RawPdf.build([
+          "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [#{fields}] >> >>",
+          "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+          "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [#{first}] >>",
+          "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [#{second}] >>"
+          | objects
+        ])
+      end
+
+      widget = fn page, extra ->
+        "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /Rect [10 10 90 30] " <>
+          "/P #{page} 0 R #{extra} >>"
+      end
+
+      shared =
+        two_pages.("5 0 R", {"6 0 R", "7 0 R"}, [
+          "<< /T (shared) /FT /Tx /V (old) /Kids [6 0 R 7 0 R] >>",
+          widget.(3, ""),
+          widget.(4, "")
+        ])
+
+      spread =
+        two_pages.("5 0 R", {"6 0 R", "7 0 R"}, [
+          "<< /T (person) /Kids [6 0 R 7 0 R] >>",
+          widget.(3, "/T (first) /FT /Tx /V (Ada)"),
+          widget.(4, "/T (last) /FT /Tx /V (Lovelace)")
+        ])
+
+      editor = Editor.open!(@redact_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+      Editor.mark_redactions!(editor, 0)
+      before = page_text(editor_of(@redact_pdf), 0)
+
+      assert {:error, %Error{reason: :unsupported, message: message}} =
+               Editor.merge_binary(editor, shared)
+
+      assert message =~ "'shared'"
+
+      # The refusal carried out no redaction, so unmarking still withdraws it.
+      Editor.unmark_redactions!(editor, 0)
+      assert page_text(editor, 0) == before
+
+      Editor.merge_binary!(editor, spread)
+      Form.put_value!(editor, "person.last", "Byron")
+      written = Document.from_binary!(Editor.to_binary!(editor))
+      on_exit(fn -> Document.close(written) end)
+
+      assert Form.value!(written, "person.first") == "Ada"
+      assert Form.value!(written, "person.last") == "Byron"
+    end
+
+    # Pages with form actions and `/SeparationInfo`; `fonts.pdf` has no fields.
     test "pages that refer to the rest of their document keep their text" do
       for name <- [
-            "merge_page_references.pdf",
-            "merge_indirect_destinations.pdf",
             "merge_named_fields.pdf",
             "merge_null_resources.pdf"
           ] do
