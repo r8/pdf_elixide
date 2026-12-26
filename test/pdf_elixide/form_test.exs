@@ -1214,6 +1214,37 @@ defmodule PdfElixide.FormTest do
   end
 
   describe "put_values/2 over a button" do
+    # The checks before a batch read the original document, which still has both
+    # buttons.
+    test "applies nothing when a redaction has removed the chosen button" do
+      button = fn name, y ->
+        "<< /Type /Annot /Subtype /Widget /Parent 6 0 R /P 3 0 R " <>
+          "/Rect [100 #{y} 120 #{y + 20}] /AP << /N << /Off 9 0 R /#{name} 9 0 R >> >> >>"
+      end
+
+      source =
+        RawPdf.page("", "/AcroForm << /Fields [5 0 R 6 0 R] >>", "/Annots [7 0 R 8 0 R]", [
+          "<< /FT /Tx /T (a) /V (before) >>",
+          "<< /FT /Btn /Ff 32768 /T (b) /Kids [7 0 R 8 0 R] >>",
+          button.("A", 100),
+          button.("B", 300),
+          RawPdf.stream("", "/Type /XObject /Subtype /Form /BBox [0 0 20 20]")
+        ])
+
+      editor = Editor.from_binary!(source)
+      on_exit(fn -> Editor.close(editor) end)
+      Editor.add_redaction!(editor, 0, %Rect{x: 90.0, y: 90.0, width: 50.0, height: 50.0})
+      Editor.apply_redactions!(editor)
+
+      assert {:error, %Error{}} = Form.put_values(editor, [{"a", "after"}, {"b", "A"}])
+      assert Form.value!(editor, "a") == "before"
+      assert Form.value!(Document.from_binary!(Editor.to_binary!(editor)), "a") == "before"
+
+      Form.put_values!(editor, [{"a", "after"}, {"b", "B"}])
+      written = Document.from_binary!(Editor.to_binary!(editor))
+      assert {Form.value!(written, "a"), Form.value!(written, "b")} == {"after", "B"}
+    end
+
     # A write takes one state per widget, the first; a down appearance counts.
     for {name, appearance, refused} <- [
           {"several normal states", "/N << /Off 7 0 R /A 7 0 R /B 7 0 R >>", "B"},
