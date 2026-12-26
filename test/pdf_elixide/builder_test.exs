@@ -3502,7 +3502,7 @@ defmodule PdfElixide.BuilderTest do
       bytes = Builder.to_binary!(builder, compress: false)
       doc = Document.from_binary!(bytes)
 
-      assert [{:other, "JavaScript"}, {:other, "JavaScript"}] =
+      assert [{:javascript, ^code}, {:javascript, "app.beep(0);"}] =
                for(%{subtype: :link, action: action} <- Document.annotations!(doc, 0), do: action)
 
       assert link_scripts(bytes) == [%{"A" => code}, %{"A" => "app.beep(0);"}]
