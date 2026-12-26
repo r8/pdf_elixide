@@ -76,12 +76,23 @@ defmodule PdfElixide.BuilderTest do
 
     test "writes the document information" do
       metadata =
-        Builder.new(title: "Title", author: "Author", subject: "Subject", creator: "Creator")
+        Builder.new(
+          title: "Title",
+          author: "Author",
+          subject: "Subject",
+          keywords: "alpha, beta",
+          creator: "Creator"
+        )
         |> written()
         |> Document.metadata!()
 
-      assert %{title: "Title", author: "Author", subject: "Subject", creator: "Creator"} =
-               metadata
+      assert %{
+               title: "Title",
+               author: "Author",
+               subject: "Subject",
+               keywords: "alpha, beta",
+               creator: "Creator"
+             } = metadata
     end
 
     test "Editor.from_builder/1 opens an editor with no source path" do

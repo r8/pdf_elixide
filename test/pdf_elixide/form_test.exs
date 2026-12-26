@@ -1273,6 +1273,40 @@ defmodule PdfElixide.FormTest do
     end
   end
 
+  describe "put_value/3 over a radio group" do
+    test "names what the group can take when it refuses a value" do
+      button = fn state, x ->
+        "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /P 3 0 R " <>
+          "/Rect [#{x} 10 #{x + 20} 30] /AP << /N << /Off 8 0 R /#{state} 8 0 R >> >> >>"
+      end
+
+      pdf =
+        RawPdf.page("", "/AcroForm << /Fields [5 0 R] >>", "/Annots [6 0 R 7 0 R]", [
+          "<< /T (group) /FT /Btn /Ff 32768 /Kids [6 0 R 7 0 R] >>",
+          button.("A", 10),
+          button.("B", 50),
+          RawPdf.stream("", "/Type /XObject /Subtype /Form /BBox [0 0 20 20]")
+        ])
+
+      editor = Editor.from_binary!(pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      for {value, reason} <- [
+            {true, "several on states (A, B)"},
+            {"C", ~s(no on state "C"; it has A, B)},
+            {["A"], "takes one value, not a list"}
+          ] do
+        assert {:error, %Error{reason: :unsupported, message: message}} =
+                 Form.put_value(editor, "group", value)
+
+        assert message =~ reason
+      end
+
+      refute Editor.modified?(editor)
+      assert {:ok, _} = Form.put_value(editor, "group", "B")
+    end
+  end
+
   describe "put_values/2" do
     test "refuses every field when a signature's locks cannot be checked" do
       editor = Editor.from_binary!(field_locked_pdf("8 0 R"))
@@ -2091,6 +2125,17 @@ defmodule PdfElixide.FormTest do
              ]
 
       assert length(Regex.scan(~r/\(Replacement\) Tj/, bytes)) == 2
+    end
+
+    test "say nothing for a page that has been deleted" do
+      editor = Editor.open!(@stale_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      editor |> Form.put_value!("multi", "Twice") |> Form.flatten!()
+      assert [_] = Editor.flatten_warnings!(editor)
+
+      Editor.delete_page!(editor, 0)
+      assert Editor.flatten_warnings!(editor) == []
     end
 
     test "say nothing for a page that is not flattened" do
