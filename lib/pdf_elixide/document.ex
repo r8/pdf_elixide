@@ -2423,10 +2423,6 @@ defmodule PdfElixide.Document do
     * `:adaptive` — a `t:adaptive_threshold_opts/0` keyword list tuning that
       derivation. Only consulted when `:use_adaptive_threshold` resolves to
       `true`.
-    * `:detect_email_patterns` / `:email_threshold_multiplier` — keep
-      addresses from being split at the `@`.
-    * `:detect_citation_markers` / `:citation_font_size_ratio` — treat
-      small raised runs as citation markers.
     * `:merge_tm_tj_runs` — when `false`, every text-matrix operator starts
       a fresh span. When `true`, one that stays on the same line and moves
       forward by less than a column gap continues the open span instead.
@@ -2442,10 +2438,6 @@ defmodule PdfElixide.Document do
           severe_overlap_threshold_pt: number() | nil,
           use_adaptive_threshold: boolean() | nil,
           adaptive: adaptive_threshold_opts() | nil,
-          detect_email_patterns: boolean() | nil,
-          email_threshold_multiplier: number() | nil,
-          detect_citation_markers: boolean() | nil,
-          citation_font_size_ratio: number() | nil,
           merge_tm_tj_runs: boolean() | nil
         ]
 
@@ -2457,10 +2449,6 @@ defmodule PdfElixide.Document do
     :severe_overlap_threshold_pt,
     :use_adaptive_threshold,
     :adaptive,
-    :detect_email_patterns,
-    :email_threshold_multiplier,
-    :detect_citation_markers,
-    :citation_font_size_ratio,
     :merge_tm_tj_runs
   ]
 
@@ -2646,10 +2634,6 @@ defmodule PdfElixide.Document do
       severe_overlap_threshold_pt: Keyword.get(opts, :severe_overlap_threshold_pt),
       use_adaptive_threshold: Keyword.get(opts, :use_adaptive_threshold),
       adaptive: build_adaptive_threshold_option(Keyword.get(opts, :adaptive)),
-      detect_email_patterns: Keyword.get(opts, :detect_email_patterns),
-      email_threshold_multiplier: Keyword.get(opts, :email_threshold_multiplier),
-      detect_citation_markers: Keyword.get(opts, :detect_citation_markers),
-      citation_font_size_ratio: Keyword.get(opts, :citation_font_size_ratio),
       merge_tm_tj_runs: Keyword.get(opts, :merge_tm_tj_runs)
     }
   end
