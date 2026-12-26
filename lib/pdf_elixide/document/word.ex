@@ -6,17 +6,29 @@ defmodule PdfElixide.Document.Word do
   `:rotation` is the text-matrix rotation, in degrees, of the run the word was
   cut from — the same value as the `:rotation` of the `PdfElixide.Document.Span`
   it came from — `0.0` for upright text, and `0.0` when its characters disagree.
-  On a page whose `PdfElixide.Document.Page.rotation/1` is `90` or `270` it also
-  says whether `:bbox` was mapped into the displayed frame; see [Rotated pages
-  and extracted
+
+  `:page_rotation` is the page rotation `:bbox` is already turned by: `0` when it
+  is in raw user space, otherwise the page's `90`, `180` or `270` when it is in
+  the displayed frame. See [Rotated pages and extracted
   geometry](guides/page-geometry.md#rotated-pages-and-extracted-geometry).
 
   Float fields follow the "Unbounded values" rule in
   `PdfElixide.Geometry.Rect`.
   """
+  alias PdfElixide.Document.Page
   alias PdfElixide.Geometry.Rect
 
-  @enforce_keys [:text, :page, :bbox, :font_size, :font, :bold?, :italic?, :rotation]
+  @enforce_keys [
+    :text,
+    :page,
+    :bbox,
+    :font_size,
+    :font,
+    :bold?,
+    :italic?,
+    :rotation,
+    :page_rotation
+  ]
 
   defstruct @enforce_keys
 
@@ -28,7 +40,8 @@ defmodule PdfElixide.Document.Word do
           font: String.t(),
           bold?: boolean(),
           italic?: boolean(),
-          rotation: float()
+          rotation: float(),
+          page_rotation: Page.rotation()
         }
 
   @doc false
@@ -41,7 +54,8 @@ defmodule PdfElixide.Document.Word do
         font: font,
         bold: bold,
         italic: italic,
-        rotation: rotation
+        rotation: rotation,
+        page_rotation: page_rotation
       }) do
     %__MODULE__{
       text: text,
@@ -51,7 +65,8 @@ defmodule PdfElixide.Document.Word do
       font: font,
       bold?: bold,
       italic?: italic,
-      rotation: rotation
+      rotation: rotation,
+      page_rotation: page_rotation
     }
   end
 

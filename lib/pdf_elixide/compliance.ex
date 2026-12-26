@@ -22,36 +22,12 @@ defmodule PdfElixide.Compliance do
   checks found no errors; it is not a conformance certification. Use a dedicated
   conformance validator where a claim of compliance has to hold up.
 
-  PDF/A and PDF/UA reports list checks that were only partly performed among
-  their warnings, under code `"WARN-007"`, so even a report with no errors
-  carries warnings.
-
-  A PDF/UA report checks document-level entries such as the structure tree,
-  language and title. It does not check that page content is tagged or that
-  images carry alternate text.
-
-  A PDF/A report does not compare the level a document declares with the one
-  requested, so a document declaring PDF/A-2b can be reported compliant with
-  PDF/A-1b. Compare `report.declared` with the standard where the declaration
-  matters. Nor does it check that the document information dictionary agrees
-  with the XMP metadata, or that the file carries a document identifier
-  (`/ID`), both of which PDF/A requires. A PDF/A-1 report does not check that
-  the XMP metadata is stored uncompressed, which PDF/A-1 also requires.
-
-  PDF/A validation does not flag transparency (forbidden in PDF/A-1) or missing
-  annotation appearance streams. Conversion fixes neither, so both can remain
-  even with `compliant?: true`.
-
-  A PDF/A report flags the JavaScript a document runs when it is opened, and
-  its document-level scripts. It does not flag JavaScript run by a page, a
-  link or a form field, and conversion does not remove it.
+  `report.unchecked` names the requirements these checks do not cover in full.
+  It is never empty for a PDF/A or PDF/UA report, so even a report with no
+  errors leaves something for a dedicated validator to settle.
 
   PDF/A and PDF/X forbid encryption, so an encrypted document always fails them.
   PDF/UA-2 is not offered: this library performs no check specific to it.
-
-  PDF/X checks read each page's boxes from the page's own dictionary. A page
-  that inherits its `/MediaBox` from the page tree is reported as missing one
-  (`"XBOX-004"`), and its boxes are not checked for consistency.
 
   ## Converting to PDF/A
 
@@ -73,12 +49,8 @@ defmodule PdfElixide.Compliance do
 
   ## Memory and locking
 
-  Validation reads a private copy of the document, parsed from its bytes, so
-  it holds about two extra copies of the file in memory for its duration. It
-  takes a *shared* read on the handle, and so runs alongside other reads — with
-  one exception: a document that cannot be opened without a password is
-  validated in place and takes the handle *exclusively*. See the
-  [Concurrency](guides/concurrency.md) guide.
+  Validation takes a *shared* read on the handle, and so runs alongside other
+  reads. See the [Concurrency](guides/concurrency.md) guide.
 
   Conversion takes the editor *exclusively*. It holds several copies of the
   document at once: the written bytes it starts from, the converted document
@@ -201,9 +173,8 @@ defmodule PdfElixide.Compliance do
   Returns `{:ok, conversion}` whether or not the result complies; see
   `PdfElixide.Compliance.Conversion` and
   the [PDF/A conversion](guides/pdf-a-conversion.md) guide. The editor is
-  changed in place, and a full write produces the converted document. A
-  document declaring a different PDF/A level, or existing XMP metadata for a
-  PDF/A-1 target, is among the refusals the guide lists; each returns
+  changed in place, and a full write produces the converted document. Each
+  refusal the guide lists returns
   `{:error, %PdfElixide.Error{reason: :unsupported}}` and leaves the editor
   unchanged. A standard that is not a `t:pdf_a/0` raises `ArgumentError`.
 
@@ -213,9 +184,8 @@ defmodule PdfElixide.Compliance do
       using fonts installed on this machine. Output can vary by machine; see
       [Embedded fonts](guides/pdf-a-conversion.md#embedded-fonts) before
       enabling it. Defaults to `false`.
-    * `:remove_javascript` — remove document-level JavaScript, including
-      the open script. Defaults to `true`. See
-      [What a report establishes](#module-what-a-report-establishes) for limits.
+    * `:remove_javascript` — remove JavaScript, whether the document, a page, a
+      link or a form field runs it. Defaults to `true`.
     * `:remove_embedded_files` — remove attached files, which a PDF/A-1 or
       PDF/A-2 report lists as a violation. They are kept for a PDF/A-3 target
       whatever this says. Defaults to `true`.

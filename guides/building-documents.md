@@ -26,7 +26,7 @@ A description is laid out in one of three ways:
   * `PdfElixide.Builder.to_binary/2` returns the PDF as a binary.
   * `PdfElixide.Builder.save/3` writes it to a file.
   * `PdfElixide.Editor.from_builder/1` opens it as an editor, for work the
-    builder does not do, such as merging, attachments, keywords or filling form
+    builder does not do, such as merging, attachments or filling form
     fields.
 
 `to_binary/2` and `save/3` take an editor's save options except `:incremental`
@@ -786,8 +786,7 @@ flowing content clear of them.
 
 A field draws its text in Helvetica, so a value, an option or a caption
 holds only printable Windows-1252 characters, and anything else raises
-`ArgumentError`. A name and a tooltip may hold other text, apart from the few
-characters described in
+`ArgumentError`. A name and a tooltip may hold other text; see
 [Text a field cannot hold](forms.md#text-a-field-cannot-hold).
 
 The fields read back through `PdfElixide.Form.fields/1`, and a signature
@@ -797,17 +796,10 @@ description with `PdfElixide.Editor.from_builder/1` and use
 
 ### How a built field is drawn
 
-A built field has no appearance of its own: a viewer draws it from the
-field's value each time it shows the page. As a result:
-
-  * `PdfElixide.Document.render/3` draws the fields as blank space. Flatten
-    the form first, with `PdfElixide.Form.flatten/1`, to render it.
-  * A check box reports no `:on_states`; its on state is `"Yes"`, the one
-    `PdfElixide.Form.put_value/3` writes for `true`.
-  * Before flattening, read the text limitations in
-    [Flattening](forms.md#flattening).
-    Flattening draws no selection for a list box with several options selected,
-    and draws a push button without its caption. Leave such a form unflattened.
+Each field is written with an appearance showing its value, so viewers and
+`PdfElixide.Document.render/3` draw it, and `PdfElixide.Form.flatten/1` turns it
+into page content. A list box with several options selected is the exception: it
+flattens to an empty box, so leave such a form unflattened.
 
 A signature field is an empty placeholder for another tool to sign; this
 library does not sign documents. See [Signatures](signatures.md).
@@ -821,9 +813,8 @@ a text field, combo box or list box can run, see [Scripts](#scripts).
 Links and watermarks are annotations, and an editor treats them as such:
 
   * `PdfElixide.Editor.flatten_annotations/1` draws a watermark into the page's
-    content. On a page with a watermark it also removes the page's other
-    annotations, **links and form fields included**, since neither has anything
-    to draw. A page with no watermark keeps its links and fields:
+    content, where it can no longer be hidden or removed as an annotation. Links
+    and form fields stay as they are:
 
     ```elixir
     alias PdfElixide.Editor
@@ -835,8 +826,7 @@ Links and watermarks are annotations, and an editor treats them as such:
     |> Editor.close()
     ```
 
-  * `PdfElixide.Editor.merge/2` refuses a page with annotations; see
-    [When a merge is refused](merging-and-splitting.md#when-a-merge-is-refused).
+  * `PdfElixide.Editor.merge/2` carries them with their pages.
 
 The builder writes no comment annotations: highlights, underlines, sticky
 notes, stamps and free text.
@@ -904,17 +894,12 @@ Keep the document usable when its scripts do not run.
 
 Scripts stay in the document unless something removes them:
 
-  * `PdfElixide.Editor.sanitize/2` removes the open script given to `new/1`,
-    but not page, link or field scripts.
+  * `PdfElixide.Editor.sanitize/2` removes them, wherever they are attached.
   * Leave scripts out of documents intended for PDF/A; see
     [What a report establishes](`m:PdfElixide.Compliance#module-what-a-report-establishes`)
     for validation and conversion limits.
-  * `PdfElixide.Editor.merge/2` refuses a page with page, link or field
-    scripts; see
-    [When a merge is refused](merging-and-splitting.md#when-a-merge-is-refused).
-  * `PdfElixide.Editor.flatten_annotations/1` removes script links along with
-    every other link on a page with a watermark; see
-    [Annotations after building](#annotations-after-building).
+  * `PdfElixide.Editor.merge/2` keeps the page, link and field scripts of the
+    document it adds, but not the open script given to `new/1`.
 
 ## What the builder will not draw
 

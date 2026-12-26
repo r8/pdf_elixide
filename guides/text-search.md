@@ -72,22 +72,22 @@ the *(a)* in *Fig. 3 (a)*, on either path, because a space precedes it.
 
 ## What a match covers
 
-`:bbox` and `:spans` locate a match on the page — but they are coarser than
-the matched text, in two ways that matter if you are drawing on top of them.
+`:bbox` and `:spans` locate a match on the page, at different precision.
 
-**They cover whole runs of text.** A PDF stores text in runs, and a match
+**`:spans` are whole runs of text.** A PDF stores text in runs, and a match
 reports every run it touches — each a whole `PdfElixide.Document.Span`, with its
-text, font and box — rather than the extents of the matched characters.
-Searching `"Widgets"` in a line reading *Introduction to Widgets* gives back the
-span of the entire line. The search API provides no narrower box.
+text, font and box. Searching `"Widgets"` in a line reading *Introduction to
+Widgets* gives back the span of the entire line.
 
-**`:bbox` is the union of the spans' boxes.** For a match inside one run they
-are the same rectangle. For a match crossing two runs — including two on
-different lines — the union is a single rectangle covering everything between
-them, including whatever sits in the gap. It also measures a rotated run along
-its writing axis, so it can miss most of that run's glyphs. Draw from each
-span's `:page_bbox`, one per run, which covers the run however it is drawn, and
-keep `:bbox` for coarse questions like "which part of the page".
+**`:bbox` covers the matched characters**, so in that line it is the box of
+*Widgets* alone. It widens to the whole run when the run is right-to-left,
+rotated, vertical or mirrored, on a rotated page, or carries replacement text.
+It also measures a rotated run along its writing axis, so it can miss most of
+that run's glyphs; there, draw from each span's `:page_bbox` instead.
+
+For a match crossing two runs — including two on different lines — `:bbox` is a
+single rectangle covering everything between them, including whatever sits in
+the gap.
 
 **A match can cross a line.** Runs are concatenated before matching, with a
 space inserted after a run only when that run does not already end in one. No

@@ -77,14 +77,14 @@ down. Set `:max_output_pixels` when a smaller image is preferable:
 ```elixir
 rendered = Document.render!(doc, 0, dpi: 600, max_output_pixels: 4_000_000)
 {rendered.width, rendered.height}
-#=> {1759, 2276}      # rather than the 5100 × 6600 that `dpi: 600` asks for
+#=> {1757, 2273}      # rather than the 5100 × 6600 that `dpi: 600` asks for
 ```
 
 The aspect ratio is preserved, and `:width` and `:height` report the resulting
 size. The key only lowers the limit above — a budget set higher than it is
 refused with `:unsupported` naming `:max_output_pixels`, so it is not a way to
-render past the ceiling. A `:region` render returns `:unsupported` if the
-budget would require scaling the page before cropping it.
+render past the ceiling. With `:region` the budget still measures the whole
+page, and the crop comes back at the same reduced scale.
 
 The pixel limit does not bound memory use: complex pages can need several
 full-page buffers. Set `:max_output_pixels` to the largest image you need and
@@ -93,7 +93,8 @@ operating-system process; see "Untrusted documents" in `PdfElixide`.
 
 `PdfElixide.Document.separations/3`, `PdfElixide.Document.separation/4` and
 `PdfElixide.Document.rasterize/2` instead have a fixed limit of 16 million
-pixels — the highest `:dpi` a US Letter page fits in is 413. Retry with a lower
+pixels per page — the highest `:dpi` a US Letter page fits in is 413, or lower
+for separations of a page with four or more spot inks. Retry with a lower
 `:dpi`, or use `PdfElixide.Document.render/3` when you need its higher ceiling
 or `:max_output_pixels`.
 
@@ -106,24 +107,13 @@ the box declared by the page, which can extend beyond the rendered area. `:dpi`
 scales the intersection.
 
 `PdfElixide.Document.Page.visible_box/1` returns that intersection, and it is
-the frame text extraction stops at — but it is not a way to predict the raster:
-a page whose CropBox is malformed rather than absent can render to a different
-box. Read the output size from the `:width` and `:height` of the
-`PdfElixide.Document.RenderedPage`.
+the frame text extraction stops at. Read the output size from the `:width` and
+`:height` of the `PdfElixide.Document.RenderedPage`.
 
-`:fit` chooses its scale from the MediaBox before drawing the CropBox, so a
-cropped page can stop short of the requested box. For example, a 100 × 100 pt
-CropBox on a 200 × 200 pt page fitted into 400 × 400 renders at 200 × 200. Use
-`:dpi` when the output size must be exact.
-
-**A page whose `/MediaBox` cannot be read still renders, at US Letter.** Where
-`PdfElixide.Document.Page.media_box/1` reports
-`{:error, %{reason: :invalid_pdf}}` for a missing or malformed box, the renderer
-substitutes 612 × 792 points and carries on. A successful render is therefore
-never evidence that the page's geometry is sound — check the box directly if
-that matters. The one exception is `:region`: a crop needs the real box, so on
-such a page it returns `{:error, %PdfElixide.Error{reason: :invalid_pdf}}`
-instead.
+**A page whose `/MediaBox` is missing or cannot be read is treated as US
+Letter**, 612 × 792 points, by the renderer and by
+`PdfElixide.Document.Page.media_box/1` alike. A successful render is therefore
+never evidence that the page's geometry is sound.
 
 A page that declares no box or rotation of its own inherits from the nearest
 ancestor that declares one; see [Which ancestor an inherited box comes
@@ -174,12 +164,9 @@ Document.render(doc, 0, region: region)
 #=> {:error, %PdfElixide.Error{reason: :out_of_range}}
 ```
 
-**Cropping does not make a render cheaper.** The page is rasterized in full and
-the result is then cut down, so both the time and the size limit are the whole
-page's however small the region is. `:region` also cannot be combined with
-`format: :rgba8` or with `:fit`; either raises `ArgumentError`. A
-`:max_output_pixels` low enough to shrink the page returns `:unsupported`
-instead, for the reason given under [Sizing the output](#sizing-the-output).
+**Cropping does not raise the size limit.** It measures the whole page at the
+requested `:dpi`, however small the region is. `:region` cannot be combined with
+`:fit`; giving both raises `ArgumentError`.
 
 ## Formats and transparency
 
@@ -222,17 +209,12 @@ This is painting the annotation's own appearance, not filling one in. Changing
 what a field *says* is `PdfElixide.Form`'s job, and flattening it into the page
 permanently is `PdfElixide.Editor`'s; see the [Forms](forms.md) guide.
 
-## Layers, and how rendering differs from extraction
+## Layers
 
-**A render honors the document's own layer configuration; text extraction does
-not.** An optional-content group the document marks off by default is left
-unpainted here, while `PdfElixide.Document.text/2` still reads the text inside
-it. The same document can therefore render without a watermark whose words the
-extractor returns.
-
-Both surfaces take the same vocabulary — the names
-`PdfElixide.Document.layers/1` reports — so passing the same list to both is how
-you make them agree:
+A render and text extraction both honor the document's own layer configuration:
+an optional-content group the document marks off by default is neither painted
+nor read by `PdfElixide.Document.text/2`. To leave out more, pass the names
+`PdfElixide.Document.layers/1` reports, to both surfaces when they should agree:
 
 ```elixir
 hidden = ["Draft watermark"]
@@ -255,18 +237,11 @@ can come out substituted or missing while the rest of the page is unaffected. If
 byte-identical output across machines matters, install a known font set, or
 check that your documents embed their fonts.
 
-Matching is by family name. A font named with a style suffix is not matched to its own family: it renders
-in a substitute face, in the requested weight and slant. That includes the bold
-and oblique standard fonts, such as `Helvetica-Bold` and `Courier-Oblique`, and
-names like `Arial-BoldMT`. On a host with no font named exactly `Helvetica` or
-`Courier`, the regular faces are substituted too. Which face substitutes
-depends on the host's font configuration: the default serif face where one is
-configured and installed, otherwise a serif face for `Times` names and a
-sans-serif face for the rest. Either way, bold Courier renders in the same
-proportional face as bold Helvetica. Text extraction and the font names it
-reports are unaffected. To render text in its intended face, embed the
-font; for documents you build, see
-[Fonts](building-documents.md#fonts).
+A standard font such as `Helvetica-Bold` or `Courier-Oblique` that is not
+installed is drawn in an installed family of the same kind — sans-serif, serif
+or fixed-width — in the requested weight and slant. Text extraction and the font
+names it reports are unaffected. To render text in its intended face, embed the
+font; for documents you build, see [Fonts](building-documents.md#fonts).
 
 The first render in an OS process is measurably slower than the ones after it.
 Later renders do not repeat that cost, so time a warm render rather than a cold
@@ -334,17 +309,7 @@ pages typically cost more memory than text pages at the same DPI. The fixed
 limit under [Sizing the output](#sizing-the-output) applies per page, not to the
 document as a whole.
 
-Page images are staged in the system temporary directory. On Unix, only the
-OS user running the node can access the staging directory. If an existing
-staging path cannot be removed, the call returns
-`{:error, %PdfElixide.Error{reason: :io}}`; remove the path named in the error
-or set `TMPDIR` to a directory of your own.
-
-On Windows, the staging directory inherits its parent's permissions. Keep
-`TEMP` private to prevent other users from reading the page images.
-
-See the [Concurrency](concurrency.md) guide for parallel page rendering and
-node-wide serialization of `PdfElixide.Document.rasterize/2` calls.
+See the [Concurrency](concurrency.md) guide for parallel page rendering.
 
 ```elixir
 :ok = Document.close(doc)

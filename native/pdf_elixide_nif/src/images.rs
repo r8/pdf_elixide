@@ -278,14 +278,17 @@ fn decode_ccitt(image: &PdfImage) -> Option<Result<Vec<u8>, CcittFailure>> {
     Some(match decompress_ccitt_reporting(pixels, params) {
         Ok((_, 0)) => Err(CcittFailure::NoRows),
         Ok((bilevel, rows_valid)) => {
-            let mut gray = bilevel_to_grayscale(&bilevel, image.width(), image.height());
-            // Padding for lost rows is written before the `/BlackIs1`
-            // inversion, so it can come out black; repaint it white.
-            let read = rows_valid.saturating_mul(image.width() as usize);
-            if let Some(lost) = gray.get_mut(read..) {
-                lost.fill(u8::MAX);
-            }
-            Ok(gray)
+            bilevel_to_grayscale(&bilevel, image.width(), image.height())
+                .map(|mut gray| {
+                    // Padding for lost rows is written before the `/BlackIs1`
+                    // inversion, so it can come out black; repaint it white.
+                    let read = rows_valid.saturating_mul(image.width() as usize);
+                    if let Some(lost) = gray.get_mut(read..) {
+                        lost.fill(u8::MAX);
+                    }
+                    gray
+                })
+                .map_err(CcittFailure::Upstream)
         }
         Err(e) => Err(CcittFailure::Upstream(e)),
     })

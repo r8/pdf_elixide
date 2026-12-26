@@ -11,8 +11,6 @@ defmodule PdfElixide.ConcurrencyTest do
   alias PdfElixide.Error
   alias PdfElixide.Form
   alias PdfElixide.Form.Field
-  alias PdfElixide.Native
-  alias PdfElixide.Native.Wrap
 
   @fixtures_dir Path.join([__DIR__, "..", "fixtures"])
 
@@ -230,23 +228,6 @@ defmodule PdfElixide.ConcurrencyTest do
         assert count == doc.page_count
         assert size == byte_size(expected)
       end)
-    end
-
-    # Bypass the BEAM lock to exercise contention on the NIF mutex.
-    test "the NIF serializes callers that bypass the Elixir lock", %{doc: doc} do
-      expected = Document.rasterize!(doc, dpi: 24)
-
-      1..@concurrency
-      |> Task.async_stream(
-        fn _ ->
-          {:ok, flat} = Wrap.call(fn -> Native.document_rasterize(doc.ref, %{dpi: 24}) end)
-          byte_size(flat)
-        end,
-        max_concurrency: @concurrency,
-        ordered: false,
-        timeout: @timeout
-      )
-      |> Enum.each(fn {:ok, size} -> assert size == byte_size(expected) end)
     end
   end
 

@@ -1,5 +1,6 @@
 use std::{
-    fs::{self, DirBuilder, OpenOptions},
+    env,
+    fs::{self, DirBuilder, File, OpenOptions},
     io,
     path::{Path, PathBuf},
     process,
@@ -23,16 +24,31 @@ fn staged_write<T, E>(
 ) -> Result<T, E> {
     // Renaming would replace a special node instead of writing to it.
     if fs::metadata(path).is_ok_and(|meta| !meta.is_file() && !meta.is_dir()) {
-        return write(path);
+        return write_through(path, write, io_err);
     }
 
     let Some(target) = resolve(path).map_err(&io_err)? else {
-        return write(path);
+        return write_through(path, write, io_err);
     };
     let staged = Staged::create(&target).map_err(&io_err)?;
     let value = write(&staged.file)?;
 
     staged.persist(&target).map_err(io_err)?;
+    Ok(value)
+}
+
+// The editor's writer renames its output into place, so it is never handed a
+// pipe, device or descriptor itself.
+fn write_through<T, E>(
+    path: &Path,
+    write: impl FnOnce(&Path) -> Result<T, E>,
+    io_err: impl Fn(io::Error) -> E,
+) -> Result<T, E> {
+    let staged = Staged::create_in(&env::temp_dir()).map_err(&io_err)?;
+    let value = write(&staged.file)?;
+
+    let copy = || io::copy(&mut File::open(&staged.file)?, &mut File::create(path)?);
+    copy().map_err(io_err)?;
     Ok(value)
 }
 
@@ -96,6 +112,10 @@ impl Staged {
             _ => Path::new("."),
         };
 
+        Self::create_in(parent)
+    }
+
+    fn create_in(parent: &Path) -> io::Result<Self> {
         loop {
             let dir = parent.join(format!(
                 ".pdf_elixide.{}.{}",

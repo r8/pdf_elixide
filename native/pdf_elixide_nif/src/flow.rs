@@ -1133,7 +1133,7 @@ impl<'a> Layout<'a> {
                 LabelKind::Letters => MAX_LETTERED,
                 LabelKind::Number => MAX_NUMBER,
             };
-            let start = u64::from(range.start_value);
+            let start = range.start_value;
             if start + (last - range.start_page) as u64 > limit {
                 let page = range.start_page + (limit + 1).saturating_sub(start) as usize;
                 return Err(Refused::LabelTooLarge {

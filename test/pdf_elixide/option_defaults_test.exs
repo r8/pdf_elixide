@@ -230,7 +230,8 @@ defmodule PdfElixide.OptionDefaultsTest do
                incremental: false,
                compress: true,
                garbage_collect: true,
-               encryption: nil
+               encryption: nil,
+               linearize: false
              }
     end
 
@@ -276,20 +277,23 @@ defmodule PdfElixide.OptionDefaultsTest do
 
     test "Editor.apply_redactions/2" do
       assert Editor.__option_defaults__(:redaction) == %{
-               scrub_metadata: true,
-               remove_javascript: true,
-               remove_embedded_files: true,
-               optional_content: :strip_hidden,
+               scrub_metadata: false,
+               remove_javascript: false,
+               remove_embedded_files: false,
+               strip_hidden_layers: true,
                edge_padding: 0.5,
                default_fill: %PdfElixide.Color.RGB{r: 0.0, g: 0.0, b: 0.0},
-               draw_default_overlay: true,
-               emit_redaction_artifacts: false
+               draw_default_overlay: true
              }
     end
 
     test "Editor.sanitize/2" do
-      assert Editor.__option_defaults__(:sanitize) ==
+      assert Editor.__option_defaults__(:sanitize) == %{
                Editor.__option_defaults__(:redaction)
+               | scrub_metadata: true,
+                 remove_javascript: true,
+                 remove_embedded_files: true
+             }
     end
 
     test "Editor.from_markdown/2 and from_html/2" do
@@ -297,23 +301,13 @@ defmodule PdfElixide.OptionDefaultsTest do
                title: nil,
                author: nil,
                subject: nil,
+               keywords: nil,
                page_size: :letter,
                margin_top: 72,
                margin_bottom: 72,
                margin_left: 72,
+               margin_right: 72,
                font_size: 12,
-               line_height: 1.5
-             }
-    end
-
-    test "Editor.from_plain_text/2" do
-      assert Editor.__option_defaults__(:plain_text_create) == %{
-               title: nil,
-               author: nil,
-               page_size: :letter,
-               margin_top: 72,
-               margin_bottom: 72,
-               margin_left: 72,
                line_height: 1.5
              }
     end
@@ -323,6 +317,7 @@ defmodule PdfElixide.OptionDefaultsTest do
                title: nil,
                author: nil,
                subject: nil,
+               keywords: nil,
                creator: nil,
                page_size: {612.0, 792.0},
                margin_top: 72.0,

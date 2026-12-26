@@ -151,8 +151,8 @@ defmodule PdfElixide.BuilderTest do
         Builder.to_binary(builder, encryption: untyped(bogus: 1))
       end
 
-      assert_raise ArgumentError, ~r/:aes256/, fn ->
-        Builder.save(builder, path, encryption: [algorithm: untyped(:aes256)])
+      assert_raise ArgumentError, ~r/:rc4_40/, fn ->
+        Builder.save(builder, path, encryption: [algorithm: untyped(:rc4_40)])
       end
 
       refute File.exists?(path)
@@ -579,7 +579,7 @@ defmodule PdfElixide.BuilderTest do
       lines = doc |> Document.text!() |> String.split("\n", trim: true)
 
       assert length(lines) > 1
-      assert Enum.all?(lines, &String.starts_with?(&1, "e"))
+      assert Enum.all?(lines, &(String.normalize(&1, :nfc) =~ ~r/^\x{E9}+$/u))
 
       narrow = Builder.new(page_size: {164, 300})
 
@@ -3254,17 +3254,16 @@ defmodule PdfElixide.BuilderTest do
              ] = Form.fields!(doc)
     end
 
-    test "a field has no appearance of its own until the form is flattened" do
+    test "a field draws itself before and after the form is flattened" do
       builder = Builder.new() |> Builder.check_box("agree", box(100, 600, 15, 15), checked: true)
       doc = written(builder)
 
-      assert [%Field.Button{on_states: []}] = Form.fields!(doc)
-      refute Builder.to_binary!(builder, compress: false) =~ "/AP"
-      assert blank?(doc)
+      assert [%Field.Button{on_states: ["Yes"]}] = Form.fields!(doc)
+      refute blank?(doc)
       refute builder |> Editor.from_builder!() |> Form.flatten!() |> written() |> blank?()
     end
 
-    test "flattening draws a value only where it is a single string" do
+    test "flattening draws single values and button captions" do
       flattened = fn builder ->
         builder
         |> Editor.from_builder!()
@@ -3288,20 +3287,19 @@ defmodule PdfElixide.BuilderTest do
 
       refute flattened.(multi) =~ "Tj"
 
-      refute Builder.new() |> Builder.push_button("go", box(100, 300), "Go") |> flattened.() =~
-               "Tj"
+      assert Builder.new() |> Builder.push_button("go", box(100, 300), "Go") |> flattened.() =~
+               "(Go) Tj"
     end
 
-    test "a flattened value draws only its ASCII characters as written" do
+    test "a flattened value draws its accented characters" do
       flattened =
         Builder.new()
         |> Builder.text_field("t", box(100, 450), value: "café")
         |> Editor.from_builder!()
         |> Form.flatten!()
-        |> Editor.to_binary!(compress: false)
+        |> written()
 
-      assert flattened =~ "(caf\xEF\xBF\xBD) Tj"
-      refute flattened =~ "(caf\xE9) Tj"
+      assert Document.text!(flattened) =~ "café"
     end
 
     test "text resembling a byte-order mark reads back as written" do
@@ -3567,7 +3565,7 @@ defmodule PdfElixide.BuilderTest do
       end
     end
 
-    test "sanitizing removes the document's open script only" do
+    test "sanitizing removes the document's scripts wherever they are" do
       builder =
         Builder.new(scripts: [open: "o();"])
         |> Builder.paragraph([{"x", link: {:script, "a();"}}])
@@ -3580,9 +3578,9 @@ defmodule PdfElixide.BuilderTest do
       bytes = Editor.to_binary!(editor, compress: false)
 
       assert catalog_scripts(bytes) == %{}
-      assert page_scripts(bytes) == [%{"C" => "c();"}]
-      assert field_scripts(bytes, "name") == %{"F" => "f();"}
-      assert link_scripts(bytes) == [%{"A" => "a();"}]
+      assert page_scripts(bytes) == [%{}]
+      assert field_scripts(bytes, "name") == %{}
+      assert link_scripts(bytes) == [%{}]
     end
 
     test "page scripts go to the page the next content lands on" do
@@ -3626,10 +3624,6 @@ defmodule PdfElixide.BuilderTest do
 
       assert_raise ArgumentError, ~r/^invalid :validate, text starting with/, fn ->
         Builder.text_field(Builder.new(), "f", field_box(600.0), scripts: [validate: "þÿx"])
-      end
-
-      assert_raise ArgumentError, ~r/^invalid :close, a script cannot hold "\\u00A0"/, fn ->
-        Builder.page_scripts(Builder.new(), close: "a\u00A0b")
       end
 
       assert_raise ArgumentError, ~r/^invalid :keystroke, expected a string: 1/, fn ->
@@ -4653,8 +4647,8 @@ defmodule PdfElixide.BuilderTest do
         Builder.bookmark(Builder.new(), "  ")
       end
 
-      assert_raise ArgumentError, ~r/^invalid title, a bookmark title cannot hold/, fn ->
-        Builder.bookmark(Builder.new(), "x\u0085y")
+      assert_raise ArgumentError, ~r/^invalid title, text starting with/, fn ->
+        Builder.bookmark(Builder.new(), "þÿx")
       end
 
       assert_raise ArgumentError, ~r/^invalid :to, expected/, fn ->
@@ -4687,8 +4681,8 @@ defmodule PdfElixide.BuilderTest do
         end
       end
 
-      assert_raise ArgumentError, ~r/^invalid :prefix, a page label cannot hold/, fn ->
-        Builder.page_labels(Builder.new(), :decimal, prefix: "Ã©")
+      assert_raise ArgumentError, ~r/^invalid :prefix, text starting with/, fn ->
+        Builder.page_labels(Builder.new(), :decimal, prefix: "ï»¿A")
       end
 
       assert_raise ArgumentError, ~r/^invalid header, expected at least one of :left/, fn ->
@@ -4885,7 +4879,7 @@ defmodule PdfElixide.BuilderTest do
       watermark = &Builder.watermark(Builder.new(), &1, &2)
 
       for text <- ["", "   ", "Отчёт", "two\nlines"] do
-        assert_raise ArgumentError, ~r/^invalid text, expected one line of printable ASCII/, fn ->
+        assert_raise ArgumentError, ~r/^invalid text, a watermark/, fn ->
           watermark.(text, [])
         end
       end
@@ -5040,40 +5034,22 @@ defmodule PdfElixide.BuilderTest do
       end
     end
 
-    test "form field text a PDF reader would decode as other characters" do
+    test "form field text that would read back as a byte-order mark" do
       rect = %Rect{x: 72, y: 600, width: 100, height: 20}
-
-      for text <- ["a\u00A0b", "s\u00ADh", "x\u0085y", "x\u0001y"] do
-        calls = [
-          fn -> Builder.text_field(Builder.new(), text, rect) end,
-          fn -> Builder.check_box(Builder.new(), "a", rect, tooltip: text) end,
-          fn -> Builder.signature_field(Builder.new(), "a", rect, tooltip: text) end,
-          fn -> Builder.text_field(Builder.new(), "a", rect, value: text) end,
-          fn -> Builder.text_field(Builder.new(), "a", rect, default_value: text) end,
-          fn -> Builder.list_box(Builder.new(), "a", rect, [text]) end,
-          fn -> Builder.push_button(Builder.new(), "a", rect, text) end
-        ]
-
-        for call <- calls do
-          assert_raise ArgumentError, ~r/a form field cannot hold/, call
-        end
-      end
-
-      assert %Builder{} = Builder.check_box(Builder.new(), "a", rect, tooltip: "tab\there")
-    end
-
-    test "form field text that would read back as other UTF-8 text" do
-      rect = %Rect{x: 72, y: 600, width: 100, height: 20}
-      message = ~r/a form field cannot hold .*: written one byte per character, it reads back as/
 
       calls = [
-        fn -> Builder.combo_box(Builder.new(), "a", rect, ["Â£", "£"]) end,
-        fn -> Builder.text_field(Builder.new(), "Ã©", rect) end,
-        fn -> Builder.text_field(Builder.new(), "a", rect, value: "Ã©") end,
-        fn -> Builder.check_box(Builder.new(), "a", rect, tooltip: "Ã©") end
+        fn text -> Builder.text_field(Builder.new(), text, rect) end,
+        fn text -> Builder.check_box(Builder.new(), "a", rect, tooltip: text) end,
+        fn text -> Builder.signature_field(Builder.new(), "a", rect, tooltip: text) end,
+        fn text -> Builder.text_field(Builder.new(), "a", rect, value: text) end,
+        fn text -> Builder.text_field(Builder.new(), "a", rect, default_value: text) end,
+        fn text -> Builder.list_box(Builder.new(), "a", rect, [text]) end,
+        fn text -> Builder.push_button(Builder.new(), "a", rect, text) end
       ]
 
-      for call <- calls, do: assert_raise(ArgumentError, message, call)
+      for call <- calls, text <- ["þÿx", "ÿþx", "ï»¿x"] do
+        assert_raise ArgumentError, ~r/text starting with/, fn -> call.(text) end
+      end
     end
 
     test "a form field too narrow to survive its position's float precision" do

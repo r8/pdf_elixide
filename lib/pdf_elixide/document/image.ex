@@ -15,9 +15,9 @@ defmodule PdfElixide.Document.Image do
 
   `:format` reports how the image was *stored* in the PDF — `:jpeg` (a JPEG blob)
   or `:raw` (decoded pixels) — which tells you whether a JPEG encode is lossless:
-  for a `:jpeg` source the original bytes are passed through untouched (except
-  CMYK JPEGs, which must be re-encoded to RGB), while a `:raw` source is always
-  encoded fresh. The `:color_space` and `:bits_per_component` fields describe the
+  for a `:jpeg` source the original bytes are passed through untouched, while a
+  `:raw` source is always encoded fresh. A CMYK JPEG is decoded on extraction, so
+  it reports `:raw`. The `:color_space` and `:bits_per_component` fields describe the
   image as it was stored.
 
   For the raw stored bytes (rather than an encoded PNG/JPEG), use `data/1`, which
@@ -30,8 +30,7 @@ defmodule PdfElixide.Document.Image do
   an image the page paints directly, `:bbox` is that matrix applied to the unit
   square and squared up to the axes — so for a rotated or skewed image the box is
   looser than the placement — and `:rotation` is the angle, in whole degrees,
-  the matrix turns through. An image painted inside a Form XObject is the exception, and
-  `t:matrix/0` says how the three disagree there.
+  the matrix turns through.
 
   `data/1`, `to_binary/2` and `save/3` take the handle's lock shared and
   `close/1` takes it exclusively, so encoding one image from several processes
@@ -131,18 +130,9 @@ defmodule PdfElixide.Document.Image do
   bottom-left corner at `(x, y)`. An image drawn under no transformation reports
   the identity `{1.0, 0.0, 0.0, 1.0, 0.0, 0.0}`; it is never `nil`.
 
-  ## What it does not include
-
   The matrix is in default PDF user space, so a page's rotation is not folded
   into it — read `PdfElixide.Document.Page.rotation/1` to place the image as a
   viewer displays it.
-
-  **An image painted inside a Form XObject reports the transformation of the
-  form's own frame, not of the page.** The form's `/Matrix` and the `cm`
-  operators inside it are included; the `cm` that preceded the form's own
-  painting is not. `:bbox` does include it, so for such an image `:matrix` and
-  `:bbox` describe different frames and `:rotation` is the angle within
-  the form. `:bbox` is the one to trust for where the image lands on the page.
   """
   @type matrix :: {float(), float(), float(), float(), float(), float()}
 

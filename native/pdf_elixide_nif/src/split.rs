@@ -212,22 +212,13 @@ fn fit(stem: &str, budget: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use pdf_oxide::{
-        editor::{DocumentEditor, DocumentInfo, EditableDocument},
-        filename::slugify_title,
-        split_bookmarks::split_by_bookmarks_to_bytes,
-        Destination,
-    };
+    use pdf_oxide::{filename::slugify_title, Destination};
 
     use super::*;
-    use crate::metadata::read_metadata;
+    use crate::outline;
 
     fn item(title: &str, page: usize, children: Vec<OutlineItem>) -> OutlineItem {
-        OutlineItem {
-            title: title.to_string(),
-            dest: Some(Destination::PageIndex(page)),
-            children,
-        }
+        outline::tests::item(title, Some(Destination::PageIndex(page)), children)
     }
 
     fn outline() -> Vec<OutlineItem> {
@@ -353,36 +344,6 @@ mod tests {
         let planned = segments(&outline(), 3, Some, &options(None)).expect("plans");
 
         assert_eq!(planned.len(), 3);
-    }
-
-    #[test]
-    fn upstream_still_drops_info_from_a_bookmark_split() {
-        let path = format!(
-            "{}/../../test/fixtures/outline.pdf",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let mut editor = DocumentEditor::open(path).expect("fixture opens");
-        editor
-            .set_info(DocumentInfo {
-                title: Some(String::from("Book")),
-                ..DocumentInfo::default()
-            })
-            .expect("sets /Info");
-        let source = editor.save_to_bytes().expect("full rewrite");
-        let reopened = PdfDocument::from_bytes(source.clone()).expect("source reopens");
-        assert_eq!(read_metadata(&reopened).title.as_deref(), Some("Book"));
-
-        let parts = split_by_bookmarks_to_bytes(&source, &SplitByBookmarksOptions::default())
-            .expect("splits");
-
-        assert_eq!(parts.len(), 2);
-        for (_, bytes) in parts {
-            let part = PdfDocument::from_bytes(bytes).expect("part opens");
-            assert!(
-                read_metadata(&part).title.is_none(),
-                "upstream's split now carries /Info"
-            );
-        }
     }
 
     fn stems(titles: &[Option<&str>]) -> Vec<String> {

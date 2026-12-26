@@ -2,23 +2,21 @@ use pdf_oxide::{
     compliance::{
         validate_pdf_a, validate_pdf_ua, validate_pdf_x, ActionType, ComplianceError,
         ComplianceWarning, ConversionAction, ConversionConfig, ConversionError, PdfAConverter,
-        PdfALevel, PdfAPart, PdfUaLevel, PdfXLevel, UaComplianceError, UaValidationResult,
-        ValidationResult, XComplianceError, XValidationResult,
+        PdfALevel, PdfUaLevel, PdfXLevel, UaComplianceError, UaValidationResult, ValidationResult,
+        XComplianceError, XValidationResult,
     },
     editor::DocumentEditor,
     error::Result,
-    object::Object,
     PdfDocument,
 };
 use rustler::{Binary, NifMap, NifResult, NifUnitEnum, ResourceArc};
 
 use crate::{
     atoms,
-    editor::ensure_rebuild_keeps_redactions,
     error::{tagged_err, to_nif_err},
     open_editor::Rebuild,
     resource::{DocumentResource, EditorResource},
-    save::ensure_rewrite_keeps_metadata,
+    save::ensure_signatures_may_go,
 };
 
 // Variant names are the atoms, spelled so `NifUnitEnum`'s snake-casing leaves
@@ -187,45 +185,51 @@ struct ReportNif {
     declared: Option<StandardNif>,
     errors: Vec<IssueNif>,
     warnings: Vec<IssueNif>,
+    unchecked: Vec<String>,
 }
 
 fn into_all<T: Into<U>, U>(list: Vec<T>) -> Vec<U> {
     list.into_iter().map(Into::into).collect()
 }
 
+// Upstream's own flag is false while any clause goes unchecked, which for PDF/A
+// is always; `unchecked` carries those instead.
 impl ReportNif {
     fn from_pdf_a(standard: StandardNif, result: ValidationResult) -> Self {
         Self {
             standard,
-            compliant: result.is_compliant,
+            compliant: result.errors.is_empty(),
             declared: result.detected_level.map(Into::into),
             errors: into_all(result.errors),
             warnings: into_all(result.warnings),
+            unchecked: result.unchecked_rules,
         }
     }
 
     fn from_pdf_ua(standard: StandardNif, result: UaValidationResult) -> Self {
         Self {
             standard,
-            compliant: result.is_compliant,
+            compliant: result.errors.is_empty(),
             declared: None,
             errors: into_all(result.errors),
             warnings: into_all(result.warnings),
+            unchecked: result.unchecked_rules,
         }
     }
 
     fn from_pdf_x(standard: StandardNif, result: XValidationResult) -> Self {
         Self {
             standard,
-            compliant: result.is_compliant,
+            compliant: result.errors.is_empty(),
             declared: result.detected_level.map(Into::into),
             errors: into_all(result.errors),
             warnings: into_all(result.warnings),
+            unchecked: result.unchecked_rules,
         }
     }
 }
 
-fn validate(doc: &mut PdfDocument, standard: StandardNif) -> Result<ReportNif> {
+fn validate(doc: &PdfDocument, standard: StandardNif) -> Result<ReportNif> {
     Ok(match Standard::from(standard) {
         Standard::PdfA(level) => ReportNif::from_pdf_a(standard, validate_pdf_a(doc, level)?),
         Standard::PdfUa(level) => ReportNif::from_pdf_ua(standard, validate_pdf_ua(doc, level)?),
@@ -233,21 +237,12 @@ fn validate(doc: &mut PdfDocument, standard: StandardNif) -> Result<ReportNif> {
     })
 }
 
-enum Shared {
-    Validated(ReportNif),
-    NeedsLive,
-}
-
-// Upstream's validators take `&mut PdfDocument` but only ever call `&self`
-// methods, so a private re-parse satisfies the signature and keeps the handle
-// shared. A re-parse cannot repeat a password authentication, so only a
-// document that needed one is validated in place, under the exclusive lock.
 #[rustler::nif(schedule = "DirtyCpu")]
 fn document_validate(
     resource: ResourceArc<DocumentResource>,
     standard: StandardNif,
 ) -> NifResult<ReportNif> {
-    let shared = resource.doc.with_read(|doc| {
+    resource.doc.with_read(|doc| {
         // Unauthenticated, the validators read ciphertext and report findings
         // about data they could not decode.
         if !doc.is_authenticated() {
@@ -257,26 +252,8 @@ fn document_validate(
             ));
         }
 
-        let mut fresh = PdfDocument::from_bytes(doc.source_bytes.clone()).map_err(to_nif_err)?;
-
-        let result = if fresh.is_authenticated() {
-            validate(&mut fresh, standard).map(Shared::Validated)
-        } else {
-            Ok(Shared::NeedsLive)
-        };
-
-        // Absorb before `?` can discard the fresh document, on every path.
-        doc.absorb_reparse(&fresh);
-
-        result.map_err(to_nif_err)
-    })?;
-
-    match shared {
-        Shared::Validated(report) => Ok(report),
-        Shared::NeedsLive => resource
-            .doc
-            .with_lock(|doc| validate(&mut doc.doc, standard).map_err(to_nif_err)),
-    }
+        validate(&doc.doc, standard).map_err(to_nif_err)
+    })
 }
 
 // CC0 sRGB profile from Compact-ICC-Profiles. Using it explicitly keeps
@@ -326,6 +303,8 @@ enum ActionTypeNif {
     added_structure,
     fixed_annotation,
     added_language,
+    wrote_earlier_pdf_version,
+    removed_alternate_presentations,
 }
 
 impl From<ActionType> for ActionTypeNif {
@@ -342,6 +321,8 @@ impl From<ActionType> for ActionTypeNif {
             ActionType::AddedStructure => Self::added_structure,
             ActionType::FixedAnnotation => Self::fixed_annotation,
             ActionType::AddedLanguage => Self::added_language,
+            ActionType::WroteEarlierPdfVersion => Self::wrote_earlier_pdf_version,
+            ActionType::RemovedAlternatePresentations => Self::removed_alternate_presentations,
         }
     }
 }
@@ -389,19 +370,8 @@ struct ConversionNif {
 enum ConvertError {
     Upstream(pdf_oxide::Error),
     IgnoredProfile,
-    Declares {
-        requested: PdfALevel,
-        declared: Option<PdfALevel>,
-    },
-    CompressedMetadata {
-        level: PdfALevel,
-        added: bool,
-    },
     // Conversion must preserve the visible page count.
-    Miscount {
-        expected: usize,
-        got: usize,
-    },
+    Miscount { expected: usize, got: usize },
 }
 
 impl From<pdf_oxide::Error> for ConvertError {
@@ -420,52 +390,6 @@ impl From<ConvertError> for rustler::Error {
                  so the :icc_profile given would not be used. Nothing has been \
                  converted. Convert without :icc_profile.",
             ),
-            ConvertError::Declares {
-                requested,
-                declared,
-            } => {
-                let requested = StandardNif::from(requested);
-                let message = match declared {
-                    Some(level) => format!(
-                        "The converted document declares :{:?}, which a conversion does \
-                         not change, so it would not identify itself as :{requested:?}. \
-                         Nothing has been converted. Convert to the level the document \
-                         declares, or remove its metadata first with sanitize/2; see \
-                         PdfElixide.Compliance.convert/3.",
-                        StandardNif::from(level)
-                    ),
-                    None => format!(
-                        "The conversion could not declare :{requested:?} in the document's \
-                         XMP metadata, or the document declares a level this library does \
-                         not recognize, so the result would not identify itself as \
-                         :{requested:?}. Nothing has been converted. Remove the document's \
-                         metadata first with sanitize/2; see PdfElixide.Compliance.convert/3."
-                    ),
-                };
-
-                tagged_err(atoms::unsupported(), message)
-            }
-            ConvertError::CompressedMetadata { level, added } => {
-                let level = StandardNif::from(level);
-                let found = if added {
-                    format!(
-                        "A conversion declares :{level:?} in the document's existing XMP \
-                         metadata"
-                    )
-                } else {
-                    format!("The document's XMP metadata already declares :{level:?}")
-                };
-
-                tagged_err(
-                    atoms::unsupported(),
-                    format!(
-                        "{found} and keeps that metadata compressed, which PDF/A-1 forbids. \
-                         Nothing has been converted. Remove the document's metadata first \
-                         with sanitize/2, and the conversion writes a new, uncompressed \
-                         declaration; see PdfElixide.Compliance.convert/3."
-                    ),
-                )
-            }
             ConvertError::Miscount { expected, got } => tagged_err(
                 atoms::invalid_pdf(),
                 format!(
@@ -490,48 +414,6 @@ fn ensure_profile_used(
     }
 
     Ok(())
-}
-
-fn ensure_declares(
-    report: &ValidationResult,
-    level: PdfALevel,
-) -> std::result::Result<(), ConvertError> {
-    if report.detected_level == Some(level) {
-        return Ok(());
-    }
-
-    Err(ConvertError::Declares {
-        requested: level,
-        declared: report.detected_level,
-    })
-}
-
-// A later write cannot remove a stream filter from existing PDF/A-1 metadata.
-fn ensure_uncompressed_metadata(
-    doc: &PdfDocument,
-    level: PdfALevel,
-    actions: &[ConversionAction],
-) -> std::result::Result<(), ConvertError> {
-    if level.part() != PdfAPart::Part1 {
-        return Ok(());
-    }
-
-    let catalog = doc.catalog()?;
-    let Some(entry) = catalog.as_dict().and_then(|dict| dict.get("Metadata")) else {
-        return Ok(());
-    };
-
-    match doc.resolve_object(entry)? {
-        Object::Stream { dict, .. } if dict.contains_key("Filter") => {
-            Err(ConvertError::CompressedMetadata {
-                level,
-                added: actions
-                    .iter()
-                    .any(|action| action.action_type == ActionType::AddedPdfaIdentification),
-            })
-        }
-        _ => Ok(()),
-    }
 }
 
 #[rustler::nif(schedule = "DirtyCpu")]
@@ -568,8 +450,7 @@ fn convert_to_pdf_a(
     let converter = PdfAConverter::new(level).with_config(options.config());
 
     resource.editor.with_lock(|editor| {
-        ensure_rewrite_keeps_metadata(editor)?;
-        ensure_rebuild_keeps_redactions(editor, Rebuild::Conversion(level))?;
+        ensure_signatures_may_go(editor, "Converting")?;
 
         let count = editor.visible_page_count();
         if count == 0 {
@@ -586,10 +467,8 @@ fn convert_to_pdf_a(
             let result = converter.convert(&mut doc)?;
             ensure_profile_used(wants_profile, &result.actions)?;
             // Return the same report `validate/2` gives for the written file.
-            let report = validate_pdf_a(&mut doc, level)?;
-            ensure_declares(&report, level)?;
-            ensure_uncompressed_metadata(&doc, level, &result.actions)?;
-            let fresh = DocumentEditor::from_bytes(doc.source_bytes.to_vec())?;
+            let report = validate_pdf_a(&doc, level)?;
+            let fresh = DocumentEditor::from_bytes(doc.source_bytes()?)?;
             let got = fresh.current_page_count();
             if got != count {
                 return Err(ConvertError::Miscount {
@@ -628,68 +507,11 @@ mod tests {
     }
 
     #[test]
-    fn upstream_still_reports_untagged_content_as_pdf_ua() {
-        use pdf_oxide::{
-            elements::{ContentElement, FontSpec, TextContent, TextStyle},
-            geometry::Rect,
-            writer::{DocumentBuilder, PageSize},
-        };
-
-        let mut builder = DocumentBuilder::new()
-            .title("Title")
-            .tagged_pdf_ua1()
-            .language("en-US");
-        builder
-            .page(PageSize::Letter)
-            .element(ContentElement::Text(TextContent::new(
-                "Untagged body",
-                Rect::new(72.0, 700.0, 200.0, 12.0),
-                FontSpec {
-                    name: "Helvetica".into(),
-                    size: 12.0,
-                },
-                TextStyle::default(),
-            )))
-            .done();
-        let mut doc = PdfDocument::from_bytes(builder.build().expect("builds")).expect("parses");
-        let report = validate_pdf_ua(&mut doc, PdfUaLevel::Ua1).unwrap();
-
-        assert!(report.is_compliant);
-        assert!(report.errors.is_empty());
-    }
-
-    #[test]
-    fn upstream_still_overlooks_page_link_and_field_scripts_in_pdf_a() {
-        use pdf_oxide::writer::{DocumentBuilder, PageSize};
-
-        let mut builder = DocumentBuilder::new();
-        builder
-            .page(PageSize::Letter)
-            .at(72.0, 700.0)
-            .text("Run")
-            .link_javascript("app.alert('link');")
-            .on_open("app.alert('page');")
-            .text_field("total", 72.0, 600.0, 100.0, 20.0, None)
-            .field_validate("app.alert('field');")
-            .done();
-        let bytes = builder.build().expect("builds");
-        assert_eq!(bytes.windows(11).filter(|w| w == b"/JavaScript").count(), 3);
-
-        let mut doc = PdfDocument::from_bytes(bytes).expect("parses");
-        let report = validate_pdf_a(&mut doc, PdfALevel::A2b).unwrap();
-
-        assert!(!report
-            .errors
-            .iter()
-            .any(|error| error.code == ErrorCode::JavaScriptNotAllowed));
-    }
-
-    #[test]
     fn upstream_still_validates_ua2_as_ua1() {
         for name in ["sample.pdf", "tagged.pdf"] {
-            let mut doc = fixture(name);
-            let ua1 = validate_pdf_ua(&mut doc, PdfUaLevel::Ua1).unwrap();
-            let ua2 = validate_pdf_ua(&mut doc, PdfUaLevel::Ua2).unwrap();
+            let doc = fixture(name);
+            let ua1 = validate_pdf_ua(&doc, PdfUaLevel::Ua1).unwrap();
+            let ua2 = validate_pdf_ua(&doc, PdfUaLevel::Ua2).unwrap();
 
             assert_eq!(
                 into_all::<_, IssueNif>(ua1.errors),
@@ -707,49 +529,12 @@ mod tests {
     // `annotations.pdf` has annotations without `/AP` and one at `/CA 0.5`.
     #[test]
     fn upstream_still_never_reports_pdf_a_transparency_or_missing_appearances() {
-        let mut doc = fixture("annotations.pdf");
-        let errors = validate_pdf_a(&mut doc, PdfALevel::A1b).unwrap().errors;
+        let doc = fixture("annotations.pdf");
+        let errors = validate_pdf_a(&doc, PdfALevel::A1b).unwrap().errors;
 
         assert!(!errors.iter().any(|error| matches!(
             error.code,
             ErrorCode::TransparencyNotAllowed | ErrorCode::MissingAppearanceStream
         )));
-    }
-
-    #[test]
-    fn upstream_still_passes_an_unembedded_symbol_font_on_conversion() {
-        let mut doc = fixture("symbol_font.pdf");
-        let converted = PdfAConverter::new(PdfALevel::A2b)
-            .with_config(ConversionConfig {
-                embed_fonts: false,
-                ..ConversionConfig::default()
-            })
-            .convert(&mut doc)
-            .unwrap();
-
-        assert!(converted.validation.is_compliant);
-        assert!(
-            !validate_pdf_a(&mut doc, PdfALevel::A2b)
-                .unwrap()
-                .is_compliant
-        );
-    }
-
-    #[test]
-    fn upstream_still_leaves_pdf_a_stats_empty() {
-        let mut doc = fixture("fonts.pdf");
-        let stats = validate_pdf_a(&mut doc, PdfALevel::A2b).unwrap().stats;
-
-        assert_eq!(
-            (
-                stats.fonts_checked,
-                stats.fonts_embedded,
-                stats.images_checked,
-                stats.color_spaces_checked,
-                stats.annotations_checked,
-                stats.pages_checked,
-            ),
-            (0, 0, 0, 0, 0, 0)
-        );
     }
 }

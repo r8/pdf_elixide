@@ -17,8 +17,8 @@ defmodule PdfElixide.Editor do
   `PdfElixide.Compliance.convert/3`, which return a report of what they did.
   `close/1` **discards unsaved edits**.
 
-  **Incremental saves support only field values and document information.**
-  Other pending changes require a full rewrite; see
+  **An incremental save carries only field values and document information.**
+  Other pending changes need a full rewrite; see
   [Saving edits](guides/editing.md#saving-edits) for restrictions and errors.
 
   **An editor is a mutable handle: rebinding does not fork it.** Earlier bindings
@@ -27,10 +27,10 @@ defmodule PdfElixide.Editor do
 
   ## Creating documents
 
-  `from_markdown/2`, `from_html/2` and `from_plain_text/2` lay out unwrapped
-  lines; `from_images/2` places one image per page. See
+  `from_markdown/2`, `from_html/2` and `from_plain_text/2` lay out text;
+  `from_images/2` places one image per page. See
   [Creating documents](guides/creating-documents.md) for supported input.
-  For wrapped text, page breaks and custom fonts, use `from_builder/1` with a
+  For custom fonts and control of the layout, use `from_builder/1` with a
   `PdfElixide.Builder`; see [Building documents](guides/building-documents.md).
 
   ## Editing workflows
@@ -66,8 +66,8 @@ defmodule PdfElixide.Editor do
 
   `save/3` and `to_binary/2` accept `:encryption`; `open/2` and `from_binary/2`
   accept the password of an already-encrypted source. See the
-  [Encryption](guides/encryption.md) guide for the workflow, supported
-  algorithms and operations refused on an encrypted source.
+  [Encryption](guides/encryption.md) guide for the workflow and the supported
+  algorithms.
 
   ## PDF/A
 
@@ -186,9 +186,6 @@ defmodule PdfElixide.Editor do
   path is involved; use `open/2` to read a file.
 
   Encrypted bytes need a password, as in `open/2`.
-
-  Incremental saves are unsupported; see
-  [Saving edits](guides/editing.md#saving-edits).
   """
   @spec from_binary(binary(), open_opts()) :: {:ok, t()} | {:error, Error.t()}
   def from_binary(bytes, opts \\ []) when is_binary(bytes) and is_list(opts) do
@@ -208,8 +205,6 @@ defmodule PdfElixide.Editor do
   path is involved; use `open!/2` to read a file.
 
   Raises for encrypted bytes opened without their password, as in `open/2`.
-
-  Incremental saves are unsupported, as in `from_binary/2`.
   """
   @spec from_binary!(binary(), open_opts()) :: t()
   def from_binary!(bytes, opts \\ []) when is_binary(bytes) and is_list(opts) do
@@ -224,14 +219,14 @@ defmodule PdfElixide.Editor do
   @type page_size :: :letter | :a4 | :legal | :a3 | {number(), number()}
 
   @typedoc """
-  Options accepted by `from_markdown/2`, `from_html/2` and their bang variants.
+  Options accepted by `from_markdown/2`, `from_html/2`, `from_plain_text/2` and
+  their bang variants.
 
-    * `:title`, `:author`, `:subject` — written to the document information
+    * `:title`, `:author`, `:subject`, `:keywords` — written to the document information
       dictionary. Each defaults to `nil`, which leaves the entry out.
     * `:page_size` — a `t:page_size/0`. Defaults to `:letter`.
-    * `:margin_top`, `:margin_bottom`, `:margin_left` — margins in points.
-      Each defaults to `72`. There is no right margin, since lines are not
-      wrapped; see [Creating documents](guides/creating-documents.md).
+    * `:margin_top`, `:margin_bottom`, `:margin_left`, `:margin_right` —
+      margins in points. Each defaults to `72`.
     * `:font_size` — body text size in points. Defaults to `12`. Headings
       are set larger in proportion to it.
     * `:line_height` — line spacing as a multiple of the text size. Defaults
@@ -239,17 +234,19 @@ defmodule PdfElixide.Editor do
 
   An unknown key, or a value of the wrong type, raises `ArgumentError` naming
   the key. So does a non-positive page dimension, font size or line height, a
-  negative margin, a left margin as wide as the page, a page too short for
+  negative margin, side margins that leave no width, a page too short for
   two of the largest supported lines, or line spacing too small for the page.
   """
   @type create_opts :: [
           title: String.t() | nil,
           author: String.t() | nil,
           subject: String.t() | nil,
+          keywords: String.t() | nil,
           page_size: page_size(),
           margin_top: number(),
           margin_bottom: number(),
           margin_left: number(),
+          margin_right: number(),
           font_size: number(),
           line_height: number()
         ]
@@ -258,31 +255,15 @@ defmodule PdfElixide.Editor do
     :title,
     :author,
     :subject,
+    :keywords,
     :page_size,
     :margin_top,
     :margin_bottom,
     :margin_left,
+    :margin_right,
     :font_size,
     :line_height
   ]
-
-  @typedoc """
-  Options accepted by `from_plain_text/2` and `from_plain_text!/2`.
-
-  The keys of `t:create_opts/0` without `:subject` and `:font_size`: plain text
-  is always set at 12 points, and its output carries no subject.
-  """
-  @type plain_text_create_opts :: [
-          title: String.t() | nil,
-          author: String.t() | nil,
-          page_size: page_size(),
-          margin_top: number(),
-          margin_bottom: number(),
-          margin_left: number(),
-          line_height: number()
-        ]
-
-  @plain_text_create_opts_keys @create_opts_keys -- [:subject, :font_size]
 
   @doc group: "Creating documents"
   @doc """
@@ -296,7 +277,7 @@ defmodule PdfElixide.Editor do
       |> PdfElixide.Editor.from_markdown!(title: "Report")
       |> PdfElixide.Editor.save!("report.pdf")
 
-  Only part of Markdown is recognized, and lines are not wrapped; see
+  Only part of Markdown is recognized; see
   [Creating documents](guides/creating-documents.md).
   """
   @spec from_markdown(String.t(), create_opts()) :: {:ok, t()} | {:error, Error.t()}
@@ -354,20 +335,15 @@ defmodule PdfElixide.Editor do
   @doc """
   Creates a new document from plain text and opens it for editing.
 
-  Each line of `content` becomes a line on the page, in 12-point Helvetica, with
-  no markup interpreted.
-
-  Only Windows-1252 characters can be set this way. Text containing any other
-  character, such as Cyrillic or Greek, returns
-  `{:error, %PdfElixide.Error{reason: :unsupported}}` naming the first one. A
-  leading byte order mark counts, so strip it from text read from a file.
-  `from_markdown/2` renders many of those characters; see
-  [Creating documents](guides/creating-documents.md) for which.
+  Each line of `content` starts a line on the page, wrapped at the right margin,
+  with no markup interpreted. See
+  [Characters and fonts](guides/creating-documents.md#characters-and-fonts) for
+  the characters that can be set.
   """
-  @spec from_plain_text(String.t(), plain_text_create_opts()) ::
+  @spec from_plain_text(String.t(), create_opts()) ::
           {:ok, t()} | {:error, Error.t()}
   def from_plain_text(content, opts \\ []) when is_binary(content) and is_list(opts) do
-    options = build_plain_text_create_options(opts)
+    options = build_create_options(opts, {1, 1})
 
     with {:ok, {ref, version}} <-
            Wrap.call(fn -> Native.editor_from_plain_text(content, options) end) do
@@ -380,7 +356,7 @@ defmodule PdfElixide.Editor do
   Creates a new document from plain text and opens it for editing, raising an
   error if it fails.
   """
-  @spec from_plain_text!(String.t(), plain_text_create_opts()) :: t()
+  @spec from_plain_text!(String.t(), create_opts()) :: t()
   def from_plain_text!(content, opts \\ []) when is_binary(content) and is_list(opts) do
     from_plain_text(content, opts) |> Wrap.unwrap!()
   end
@@ -534,7 +510,8 @@ defmodule PdfElixide.Editor do
   does not change. It is read from the struct, so it keeps working after
   `close/1`.
 
-  Encryption does not raise the output version; see
+  A written file can declare a later version after a merge. Encryption does not
+  raise it; see
   [The declared version is not raised to match](guides/encryption.md#the-declared-version-is-not-raised-to-match).
   """
   @spec version(t()) :: {non_neg_integer(), non_neg_integer()}
@@ -572,9 +549,8 @@ defmodule PdfElixide.Editor do
 
   A full rewrite clears it again, so `save/3` and `to_binary/2` both leave the
   editor unmodified — `to_binary/2` included, even though it writes no file. An
-  incremental `save/3` does not: after `save(editor, path, incremental: true)`
-  the flag stays `true`. Refused saves change nothing; failed saves never clear
-  the flag.
+  incremental write does not: the flag stays `true` after it. Refused saves
+  change nothing; failed saves never clear the flag.
   """
   @spec modified?(t()) :: boolean()
   def modified?(%__MODULE__{ref: ref}) do
@@ -621,15 +597,15 @@ defmodule PdfElixide.Editor do
   Options accepted by `save/3`, `save!/3`, `to_binary/2`, and `to_binary!/2`.
 
     * `:incremental` — write an incremental update instead of a full
-      rewrite. Defaults to `false`. See `save/3` and `to_binary/2` for restrictions.
-    * `:compress` — compress streams. Defaults to `true`. An editor converted
-      to PDF/A-1 must be written with `compress: false`; the default returns
-      `{:error, %PdfElixide.Error{reason: :unsupported}}`. See the
-      [PDF/A conversion](guides/pdf-a-conversion.md) guide.
+      rewrite. Defaults to `false`. See
+      [Incremental saves](guides/editing.md#incremental-saves) for what an
+      update can carry.
+    * `:compress` — compress streams. Defaults to `true`.
     * `:garbage_collect` — drop unreferenced objects. Defaults to
-      `true`. `false` is refused after `sanitize/1,2` with
+      `true`. `false` is refused after `sanitize/1,2`, and with redactions
+      pending or applied, with
       `{:error, %PdfElixide.Error{reason: :unsupported}}`, since the write
-      would carry the scrubbed values back into the file; see the
+      could carry the removed content back into the file; see the
       [Redaction](guides/redaction.md) guide.
     * `:encryption` — encrypt the written document, as a `t:encryption_opts/0`
       keyword list. Defaults to `nil`, which writes an unencrypted PDF.
@@ -637,6 +613,12 @@ defmodule PdfElixide.Editor do
       [Encryption](guides/encryption.md) guide. An editor converted to PDF/A
       refuses it; see the
       [PDF/A conversion](guides/pdf-a-conversion.md) guide.
+    * `:linearize` — lay the file out for "fast web view", so a viewer reading
+      it over a network can show the first page before the rest arrives.
+      Defaults to `false`. Cannot be combined with `incremental: true`. Returns
+      `{:error, %PdfElixide.Error{reason: :unsupported}}` for a document whose
+      pages take their size, rotation or resources from the page tree instead
+      of stating their own, which is common.
 
   An unknown key, or a declared key given a value of the wrong type, raises
   `ArgumentError` naming the offending key; see the "Errors versus
@@ -646,10 +628,11 @@ defmodule PdfElixide.Editor do
           incremental: boolean(),
           compress: boolean(),
           garbage_collect: boolean(),
-          encryption: encryption_opts() | nil
+          encryption: encryption_opts() | nil,
+          linearize: boolean()
         ]
 
-  @save_opts_keys [:incremental, :compress, :garbage_collect, :encryption]
+  @save_opts_keys [:incremental, :compress, :garbage_collect, :encryption, :linearize]
 
   @typedoc """
   Options for `apply_redactions/1,2` and `apply_redactions!/1,2`.
@@ -661,10 +644,16 @@ defmodule PdfElixide.Editor do
   @type redaction_opts :: [
           edge_padding: number(),
           default_fill: RGB.t(),
-          draw_default_overlay: boolean()
+          draw_default_overlay: boolean(),
+          strip_hidden_layers: boolean()
         ]
 
-  @redaction_opts_keys [:edge_padding, :default_fill, :draw_default_overlay]
+  @redaction_opts_keys [
+    :edge_padding,
+    :default_fill,
+    :draw_default_overlay,
+    :strip_hidden_layers
+  ]
 
   @typedoc """
   Options for `sanitize/1,2` and `sanitize!/1,2`.
@@ -687,7 +676,7 @@ defmodule PdfElixide.Editor do
     * `:owner_password` — password granting full access and the right to change
       security settings. Defaults to `""`, which makes the user password serve
       as the owner password too.
-    * `:algorithm` — `:aes128` (the default) or `:rc4_128`.
+    * `:algorithm` — `:aes256`, `:aes128` (the default) or `:rc4_128`.
     * `:permissions` — what a reader may do with the document, as a
       `t:permission_opts/0` keyword list. Defaults to granting everything.
 
@@ -705,13 +694,13 @@ defmodule PdfElixide.Editor do
   @type encryption_opts :: [
           user_password: String.t(),
           owner_password: String.t(),
-          algorithm: :aes128 | :rc4_128,
+          algorithm: :aes256 | :aes128 | :rc4_128,
           permissions: permission_opts()
         ]
 
   @encryption_opts_keys [:user_password, :owner_password, :algorithm, :permissions]
 
-  @algorithms [:aes128, :rc4_128]
+  @algorithms [:aes256, :aes128, :rc4_128]
 
   @typedoc """
   The `:permissions` option of `t:encryption_opts/0`.
@@ -749,21 +738,19 @@ defmodule PdfElixide.Editor do
   Writes the editor to a PDF file at the given path, and returns the editor.
 
   A full rewrite is the default. `incremental: true` returns
-  `{:error, %PdfElixide.Error{reason: :unsupported}}` without writing if the editor
-  has no source file (see `t:t/0`), was opened from a path that is not valid
-  UTF-8, or holds unsupported changes. See
+  `{:error, %PdfElixide.Error{reason: :unsupported}}` without writing if the
+  editor holds changes an update cannot carry. See
   [Saving edits](guides/editing.md#saving-edits) for supported changes and
   recovery.
 
   Writing does not consume the editor: you can keep editing and write again.
 
   Pass `:encryption` to write a password-protected PDF. It cannot be combined
-  with `incremental: true`, and a successful return does not by itself prove
-  every object was encrypted — see
-  [A failed encryption is not reported](guides/encryption.md#a-failed-encryption-is-not-reported).
+  with `incremental: true`. See the [Encryption](guides/encryption.md) guide.
 
-  A source that stores its XMP metadata unencrypted is refused; see
-  [What an encrypted source cannot do](guides/encryption.md#what-an-encrypted-source-cannot-do).
+  A page with a pending redaction that cannot be carried out returns
+  `{:error, %PdfElixide.Error{reason: :unsupported}}` and nothing is written;
+  see [What is refused, and why](guides/redaction.md#what-is-refused-and-why).
 
   The path is handed to the operating system unchanged — see the "File paths"
   section of `PdfElixide`.
@@ -802,15 +789,8 @@ defmodule PdfElixide.Editor do
   The result is a fully self-contained PDF that can be written to disk,
   stored in a database, or streamed over HTTP.
 
-  Accepts the same `t:save_opts/0` as `save/3`, except that `incremental: true`
-  raises `ArgumentError`. Use `save/3` for incremental writes; see
+  Accepts the same `t:save_opts/0` as `save/3`, with the same refusals; see
   [Saving edits](guides/editing.md#saving-edits).
-
-  `:encryption` is accepted too, and encrypts the returned binary exactly as it
-  encrypts a file — including the caveat in
-  [A failed encryption is not reported](guides/encryption.md#a-failed-encryption-is-not-reported).
-
-  A source that stores its XMP metadata unencrypted is refused, as in `save/3`.
 
   The whole document is serialized in native memory before being copied
   into the returned binary, so peak usage is roughly twice the output
@@ -820,12 +800,6 @@ defmodule PdfElixide.Editor do
   @spec to_binary(t(), save_opts()) :: {:ok, binary()} | {:error, Error.t()}
   def to_binary(%__MODULE__{ref: ref}, opts \\ []) when is_list(opts) do
     options = build_save_options(opts)
-
-    if options.incremental do
-      raise ArgumentError,
-            "invalid :incremental, to_binary/2 writes a whole document; " <>
-              "use save/3 for an incremental write"
-    end
 
     Wrap.call(fn -> Native.editor_to_bytes(ref, options) end)
   end
@@ -943,10 +917,7 @@ defmodule PdfElixide.Editor do
   @doc group: "Merging and splitting"
   @doc """
   Writes the pages at the given zero-based indices, in the order given, to a new
-  PDF binary. The editor's pages and pending edits are not changed, but an editor
-  with no unsaved edits can report `modified?/1` as `true` afterwards if its
-  document has an information dictionary, or if an attachment added with
-  `embed_file/4` has already been written.
+  PDF binary. The editor's pages, pending edits and `modified?/1` are not changed.
 
   The result includes pending edits, like `to_binary/2` with its default
   options, and is never encrypted. Extraction is not a way to remove
@@ -955,8 +926,8 @@ defmodule PdfElixide.Editor do
 
   Returns `{:error, %PdfElixide.Error{reason: :out_of_range}}` if an index does
   not exist, or `:invalid_pdf` if a listed page cannot be read. Raises
-  `ArgumentError` for an empty list or a repeated index. A source that stores
-  its XMP metadata unencrypted is refused, as in `save/3`.
+  `ArgumentError` for an empty list or a repeated index. A pending redaction
+  that cannot be carried out is refused, as in `save/3`.
   """
   @spec extract_pages(t(), [non_neg_integer(), ...]) :: {:ok, binary()} | {:error, Error.t()}
   def extract_pages(%__MODULE__{ref: ref}, pages) when is_list(pages) do
@@ -1051,9 +1022,8 @@ defmodule PdfElixide.Editor do
   Returns a `{segment, binary}` pair per part, where each
   `PdfElixide.Document.BookmarkSegment` is the one `bookmark_segments/2` plans,
   and `{:ok, []}` when there are no bookmarks or none matches `opts`; see
-  `t:PdfElixide.Document.bookmark_opts/0`. The editor's pages and pending edits
-  are not changed, but `modified?/1` can report `true` afterwards, as after
-  `extract_pages/2`.
+  `t:PdfElixide.Document.bookmark_opts/0`. The editor's pages, pending
+  edits and `modified?/1` are not changed.
 
   Parts may retain pages outside their visible page range through the document's
   bookmarks. Do not use splitting to separate confidential content; see
@@ -1064,7 +1034,7 @@ defmodule PdfElixide.Editor do
   which also shows how to write one part at a time.
 
   Returns `{:error, %PdfElixide.Error{reason: :invalid_pdf}}` if a page cannot
-  be read. A source that stores its XMP metadata unencrypted is refused, as in
+  be read. A pending redaction that cannot be carried out is refused, as in
   `save/3`.
   """
   @spec split_by_bookmarks(t(), Document.bookmark_opts()) ::
@@ -1124,9 +1094,8 @@ defmodule PdfElixide.Editor do
 
   A merge incorporates pending edits into the combined document. Afterwards,
   `modified?/1` reports `true` until the next full write, and an incremental
-  `save/3` is refused. Documents whose pages cannot be carried safely return
-  `:unsupported` without changing the editor; encrypted documents return
-  `:encrypted`. See
+  save is refused. A document that needs a password returns `:encrypted`. A
+  refusal leaves the editor unchanged, except one over a pending redaction. See
   [Merging documents](guides/merging-and-splitting.md#merging-documents) for the
   complete behavior and limitations.
 
@@ -1318,9 +1287,7 @@ defmodule PdfElixide.Editor do
   32-bit float raises `ArgumentError`.
 
   Returns `{:error, %PdfElixide.Error{reason: :out_of_range}}` if the page does
-  not exist, and `{:error, %PdfElixide.Error{reason: :unsupported}}` if the
-  page stores its content streams as an indirect array. Nothing is recorded
-  in the latter case.
+  not exist.
   """
   @spec erase_region(t(), non_neg_integer(), Rect.t()) :: {:ok, t()} | {:error, Error.t()}
   def erase_region(%__MODULE__{} = editor, page_index, %Rect{} = rect)
@@ -1383,7 +1350,7 @@ defmodule PdfElixide.Editor do
   the next write paints nothing over it, and returns the editor.
 
   `modified?/1` is left as it was, but the page stops blocking an incremental
-  `save/3`. Returns `{:error, %PdfElixide.Error{reason: :out_of_range}}` if the
+  save. Returns `{:error, %PdfElixide.Error{reason: :out_of_range}}` if the
   page does not exist. See [Erasing regions](guides/editing.md#erasing-regions).
   """
   @spec clear_erase_regions(t(), non_neg_integer()) :: {:ok, t()} | {:error, Error.t()}
@@ -1411,9 +1378,7 @@ defmodule PdfElixide.Editor do
   Marks every page so its redaction annotations are painted over when the
   document is written, and returns the editor.
 
-  Equivalent to `mark_redactions/2` on each page. Returns
-  `{:error, %PdfElixide.Error{reason: :unsupported}}`, marking nothing, if any
-  page would be refused there.
+  Equivalent to `mark_redactions/2` on each page.
   """
   @spec mark_redactions(t()) :: {:ok, t()} | {:error, Error.t()}
   def mark_redactions(%__MODULE__{ref: ref} = editor) do
@@ -1455,9 +1420,7 @@ defmodule PdfElixide.Editor do
   page whose annotations matter.
 
   Returns `{:error, %PdfElixide.Error{reason: :out_of_range}}` if the page does
-  not exist, and `{:error, %PdfElixide.Error{reason: :unsupported}}` if it has
-  redaction annotations and stores its content streams in an indirect object
-  that is not itself a content stream. Nothing is recorded in the latter case.
+  not exist.
   """
   @spec mark_redactions(t(), non_neg_integer()) :: {:ok, t()} | {:error, Error.t()}
   def mark_redactions(%__MODULE__{ref: ref} = editor, page_index)
@@ -1482,16 +1445,16 @@ defmodule PdfElixide.Editor do
   @doc group: "Redaction"
   @doc """
   Removes the redaction mark from the page at the given zero-based index, so the
-  next write paints nothing over it, and returns the editor.
+  next write leaves it as it is, and returns the editor.
 
   `modified?/1` is left as it was, but the page stops blocking an incremental
-  `save/3`. **A region added with `add_redaction/3,4` is not withdrawn** — the
-  page keeps it, `apply_redactions/1,2` still removes its content, and it goes on
-  blocking an incremental `save/3`. See
-  [Queuing your own regions](guides/redaction.md#queuing-your-own-regions).
+  save. Unmarking has no effect on content that `apply_redactions/1,2` or an
+  earlier write has already removed.
 
-  Returns `{:error, %PdfElixide.Error{reason: :out_of_range}}` if the page does
-  not exist.
+  Returns `{:error, %PdfElixide.Error{reason: :unsupported}}` if the page has a
+  region added with `add_redaction/3,4`, which **cannot be withdrawn**, and
+  `{:error, %PdfElixide.Error{reason: :out_of_range}}` if the page does not
+  exist.
   """
   @spec unmark_redactions(t(), non_neg_integer()) :: {:ok, t()} | {:error, Error.t()}
   def unmark_redactions(%__MODULE__{ref: ref} = editor, page_index)
@@ -1549,10 +1512,10 @@ defmodule PdfElixide.Editor do
   Returns how many redaction regions the page at the given zero-based index
   carries.
 
-  Counts each of the page's `/Redact` annotations that carries a `/Rect` — one
-  without it is not a region and is not counted — plus the regions added with
-  `add_redaction/3,4`. An annotation contributes one region however many
-  quadrilaterals it declares.
+  Counts the areas of the page's `/Redact` annotations plus the regions added
+  with `add_redaction/3,4`. An annotation that declares quadrilaterals counts
+  once for each, and one with neither a rectangle nor quadrilaterals is not
+  counted.
 
   Returns `{:error, %PdfElixide.Error{reason: :out_of_range}}` if the page does
   not exist.
@@ -1581,7 +1544,7 @@ defmodule PdfElixide.Editor do
   `apply_redactions/1,2`, and returns the editor.
 
   `fill` is the color of the block drawn over the cleared area, each component
-  between `0.0` and `1.0`; `nil` uses the `:default_fill` given to
+  between `0.0` and `1.0`; `nil` uses black, or the `:default_fill` given to
   `apply_redactions/2`.
 
   `rect` is in raw, unrotated page space, as returned by
@@ -1604,12 +1567,8 @@ defmodule PdfElixide.Editor do
   float raises `ArgumentError`, and so does a `fill` component outside
   `0.0..1.0`. Returns `{:error, %PdfElixide.Error{reason: :out_of_range}}` if
   the page does not exist, and
-  `{:error, %PdfElixide.Error{reason: :unsupported}}`, queuing nothing, if the
-  page stores its content in an indirect object that is not itself a content
-  stream, or if the editor was opened from an encrypted document. Unlike
-  `mark_redactions/2`, both restrictions apply even when the page has no
-  redaction annotations. See
-  [What an encrypted source cannot do](guides/encryption.md#what-an-encrypted-source-cannot-do).
+  `{:error, %PdfElixide.Error{reason: :unsupported}}` once `apply_redactions/1,2`
+  or a write has carried out redactions on the editor.
   """
   @spec add_redaction(t(), non_neg_integer(), Rect.t(), RGB.t() | nil) ::
           {:ok, t()} | {:error, Error.t()}
@@ -1626,8 +1585,7 @@ defmodule PdfElixide.Editor do
 
   @doc group: "Redaction"
   @doc """
-  Queues a region for removal by `apply_redactions/1,2`, raising an error if it
-  fails.
+  Queues a region for redaction, raising an error if it fails.
   """
   @spec add_redaction!(t(), non_neg_integer(), Rect.t(), RGB.t() | nil) :: t()
   def add_redaction!(%__MODULE__{} = editor, page_index, %Rect{} = rect, fill \\ nil)
@@ -1637,46 +1595,31 @@ defmodule PdfElixide.Editor do
 
   @doc group: "Redaction"
   @doc """
-  Removes covered page text from marked pages and pages with queued regions,
-  and returns a `PdfElixide.RedactionReport`. Glyphs whose boxes touch a region
-  are deleted and an overlay is drawn over the cleared area.
+  Removes the text under every redaction in the document, and returns a
+  `PdfElixide.RedactionReport`. Glyphs whose boxes touch a region are deleted and
+  a block is drawn over the cleared area.
 
-  **Immediate and irreversible.** The call rewrites content in the editor;
-  saving is not required to apply it. Queue every region first: only one pass
-  is allowed per editor. A second call returns
-  `{:error, %PdfElixide.Error{reason: :unsupported}}` without changes.
+  It covers every region queued with `add_redaction/3,4` and every page with
+  `/Redact` annotations, **whether or not the page is marked**. A deleted page's
+  regions still count in the report.
 
-  **Refused on an encrypted source**; nothing is changed and the editor stays
-  usable. See
-  [What an encrypted source cannot do](guides/encryption.md#what-an-encrypted-source-cannot-do).
+  **Immediate and irreversible.** The call rewrites content in the editor, which
+  still has to be written out. Queue every region first: only one pass is allowed
+  per editor, and a write with redactions pending counts as one. A second returns
+  `{:error, %PdfElixide.Error{reason: :unsupported}}`.
 
-  **Only glyphs drawn by the page itself are removed.** Covered images, vector
-  graphics, form XObject text and `/ActualText` remain recoverable. Redact the
-  source document if those contain sensitive content. An unfinished path can
-  extend the overlay beyond its rectangle; see
-  [Where the block lands](guides/redaction.md#where-the-block-lands) and
+  `/ActualText` for the removed words goes too, as does every annotation that
+  touches a region. Metadata, JavaScript, embedded files and bookmarks are left
+  alone; see `sanitize/1,2` for the first three. An unfinished path can extend
+  the block beyond its rectangle; see
+  [Where the block lands](guides/redaction.md#where-the-block-lands).
+
+  Returns `{:error, %PdfElixide.Error{reason: :unsupported}}` if a region covers
+  an image, a drawing or a form XObject, or if a page's text cannot be measured.
+  **Writes of the editor fail after such an error too**: close it and reopen the
+  source. See
+  [What is refused, and why](guides/redaction.md#what-is-refused-and-why) and
   [Verifying](guides/redaction.md#verifying).
-
-  A `/Redact` annotation alone does not schedule a page: use
-  `mark_redactions/1,2` or `add_redaction/3,4` first. Deleting a page does not
-  cancel its marks or regions, and its results still count in the report.
-  Mark and queue after deletions, or reopen the source.
-
-  Rewritten pages lose all annotations, whose objects remain recoverable; see
-  [Redacting a page removes every annotation on it](guides/redaction.md#redacting-a-page-removes-every-annotation-on-it).
-  They also lose pending erase and annotation-flatten overlays; see
-  [It discards other pending overlays on the page](guides/redaction.md#it-discards-other-pending-overlays-on-the-page).
-
-  Incremental saves are refused afterwards: the update would leave the removed
-  content readable. Metadata, JavaScript and embedded files require a separate
-  `sanitize/1,2` call.
-
-  Returns `{:error, %PdfElixide.Error{reason: :unsupported}}` for undefined
-  fonts, composite fonts other than horizontal Identity-H, or text measured with
-  state discarded by a `q` … `Q` restore. **A font refusal can leave earlier
-  pages rewritten: discard the editor and reopen the source.** The text-state
-  check leaves the editor unchanged. See
-  [Refused by `apply_redactions/1,2`](guides/redaction.md#refused-by-apply_redactions-1-2).
 
   ## Options
 
@@ -1691,6 +1634,11 @@ defmodule PdfElixide.Editor do
     * `:draw_default_overlay` — draw `:default_fill` over such a region at all.
       `false` leaves the cleared area blank. The same scope: an annotation's
       region is painted either way. Defaults to `true`.
+    * `:strip_hidden_layers` — also remove everything in layers that are off by
+      default from the pages with a region, inside it or not, so that turning
+      the layer on cannot bring the words back. With `false` a hidden layer is
+      treated like the rest of the page, so hidden text outside the regions
+      stays in the file. Defaults to `true`.
 
   """
   @spec apply_redactions(t(), redaction_opts()) ::
@@ -1705,8 +1653,8 @@ defmodule PdfElixide.Editor do
 
   @doc group: "Redaction"
   @doc """
-  Removes covered page text from marked pages and pages with queued regions,
-  raising an error if it fails.
+  Removes the text under every redaction in the document, raising an error if it
+  fails.
   """
   @spec apply_redactions!(t(), redaction_opts()) :: RedactionReport.t()
   def apply_redactions!(%__MODULE__{} = editor, opts \\ []) when is_list(opts) do
@@ -1718,13 +1666,12 @@ defmodule PdfElixide.Editor do
   Strips document-level metadata, JavaScript and embedded files, and returns a
   `PdfElixide.SanitizeReport`.
 
-  **This removes nothing from any page.** Text, images and annotations are left
-  as they are; only catalog-level and `/Info` entries go. Use
-  `apply_redactions/1,2` to remove page content.
+  **Page content is left as it is.** Use `apply_redactions/1,2` to remove words
+  from a page. The only annotations removed are those that carry a file.
 
   Like `apply_redactions/1,2` this takes effect immediately and cannot be
-  undone, and an incremental `save/3` is refused afterwards: the update would
-  leave the removed content readable.
+  undone, and an incremental save is refused afterwards: the update would leave
+  the removed content readable.
 
   `garbage_collect: false` on `save/3` or `to_binary/2` is refused afterwards
   with `{:error, %PdfElixide.Error{reason: :unsupported}}`: a full rewrite with
@@ -1739,14 +1686,11 @@ defmodule PdfElixide.Editor do
 
     * `:scrub_metadata` — clear `/Info` and the catalog's XMP metadata.
       Defaults to `true`.
-    * `:remove_javascript` — remove document JavaScript, `/OpenAction` and
-      `/AA`. Defaults to `true`.
-    * `:remove_embedded_files` — remove the embedded-file name tree, and discard
-      any file queued with `embed_file/4` that has not been written yet.
-      Emptying the tree also lets `embed_file/4` attach to a document that would
-      otherwise be refused; see [Attachments](guides/editing.md#attachments). A
-      `/FileAttachment` annotation is left alone and its bytes stay in the file,
-      and nothing in this library removes them; see
+    * `:remove_javascript` — remove the scripts and automatic actions of the
+      document, its pages, form fields and links. Defaults to `true`.
+    * `:remove_embedded_files` — remove the document's attachments, including
+      the annotations that carry a file, and discard any file queued with
+      `embed_file/4` that has not been written yet. See
       [Sanitizing](guides/redaction.md#sanitizing). Defaults to `true`.
 
   """
@@ -2073,10 +2017,11 @@ defmodule PdfElixide.Editor do
   Reads the document information the edited document will carry: values given
   to the setters below over the source's `/Info` dictionary.
 
-  `:trapped` is the source's value until `sanitize/1,2` clears it. It cannot be
-  set, and any write that emits `/Info` drops it. A `sanitize/1,2` that scrubbed
-  the metadata leaves every field here `nil`. See
-  [Document information](guides/editing.md#document-information).
+  `:trapped` is the source's value until `sanitize/1,2` clears it; it cannot be
+  set. A `sanitize/1,2` that scrubbed
+  the metadata leaves every field here `nil`. The modification date a write adds
+  on its own is not shown; see
+  [What a write carries](guides/editing.md#what-a-write-carries).
   """
   @spec metadata(t()) :: {:ok, Metadata.t()} | {:error, Error.t()}
   def metadata(%__MODULE__{ref: ref}) do
@@ -2239,8 +2184,10 @@ defmodule PdfElixide.Editor do
   @doc """
   Sets the document's `/ModDate` and returns the editor.
 
-  Takes a `t:info_date/0` or `nil`, which removes the entry. A malformed date
-  string, or anything else, raises `ArgumentError`.
+  Takes a `t:info_date/0`, or `nil` to remove the entry. The date the document
+  already has, or `nil` where it has none, has the write stamp the current time. A
+  malformed date string, or anything else, raises `ArgumentError`. See
+  [What a write carries](guides/editing.md#what-a-write-carries).
   """
   @spec set_modification_date(t(), info_date() | nil) :: {:ok, t()} | {:error, Error.t()}
   def set_modification_date(%__MODULE__{} = editor, date) do
@@ -2325,24 +2272,15 @@ defmodule PdfElixide.Editor do
   @doc """
   Marks every page's annotations for flattening.
 
-  Flattening draws each annotation's appearance into the page content. Nothing
-  happens until the next full write: `save/3` without `:incremental`, or
-  `to_binary/2`. An incremental `save/3` is refused once a page is marked, and
-  because the mark cannot be removed it stays refused for the life of the
-  editor — reopen the source for an unflattened document.
+  Flattening draws each annotation's appearance into the page content and removes
+  the annotation. Nothing happens until the next full write: `save/3` or
+  `to_binary/2` without `:incremental`. An incremental save is refused once a page
+  is marked, and because the mark cannot be removed it stays refused for the life
+  of the editor — reopen the source for an unflattened document.
 
-  On a page where at least one annotation appearance can be produced, this
-  removes every annotation entry, including ones it could not draw and form field
-  widgets. A skipped annotation can therefore be deleted without being rendered
-  or reported. If the page produces no appearances, the write creates no flatten
-  data for it and draws or removes nothing.
-
-  **Refused on an encrypted source**; see
-  [What an encrypted source cannot do](guides/encryption.md#what-an-encrypted-source-cannot-do).
-
-  Do not flatten annotations on a page whose form fields you also flatten with
-  `PdfElixide.Form.flatten/1,2`: where appearances are produced, the two marks
-  are applied independently and fields can be drawn twice.
+  Form field widgets are left in place; flatten those with
+  `PdfElixide.Form.flatten/1,2`, on the same editor if you like. An annotation
+  with no appearance to draw also stays, and is not reported.
 
   Returns the editor. See [Flattening](guides/forms.md#flattening).
   """
@@ -2367,9 +2305,8 @@ defmodule PdfElixide.Editor do
   @doc """
   Marks the annotations of the page at the given zero-based index for flattening.
 
-  Deferred until the next full write, with the same all-or-nothing page behavior
-  around appearance production as `flatten_annotations/1`, and refused on an
-  encrypted source for the same reason.
+  Deferred until the next full write, and leaves the same annotations in place as
+  `flatten_annotations/1`.
 
   Returns the editor, or `{:error, %PdfElixide.Error{reason: :out_of_range}}` if
   the page does not exist. See [Flattening](guides/forms.md#flattening).
@@ -2460,34 +2397,38 @@ defmodule PdfElixide.Editor do
   end
 
   # See `__option_defaults__/1` for why every key is emitted.
-  defp build_create_options(opts) do
+  # The tallest and shortest lines as multiples of the body size: in Markdown and
+  # HTML, a `#` heading, and code and table lines.
+  defp build_create_options(opts, scales \\ {2, 0.9}) do
     opts = Keyword.validate!(opts, @create_opts_keys)
     font_size = LayoutOptions.positive!(:font_size, Keyword.get(opts, :font_size, 12))
+    page_size = validate_page_size!(Keyword.get(opts, :page_size, :letter))
+    line_height = LayoutOptions.positive!(:line_height, Keyword.get(opts, :line_height, 1.5))
+    margins = build_margins(opts)
 
-    # A `#` heading, the tallest line Markdown sets, is twice the body size, and
-    # code and table lines, the shortest, are nine tenths of it.
-    opts
-    |> create_layout(font_size, {0.9, 2})
-    |> Map.merge(%{
+    validate_layout_fits!(page_size, margins, {font_size, scales, line_height})
+
+    Map.merge(margins, %{
+      title: validate_text!(:title, Keyword.get(opts, :title)),
+      author: validate_text!(:author, Keyword.get(opts, :author)),
       subject: validate_text!(:subject, Keyword.get(opts, :subject)),
-      font_size: font_size
+      keywords: validate_text!(:keywords, Keyword.get(opts, :keywords)),
+      page_size: page_size,
+      font_size: font_size,
+      line_height: line_height
     })
   end
 
-  defp build_plain_text_create_options(opts) do
-    opts = Keyword.validate!(opts, @plain_text_create_opts_keys)
-
-    create_layout(opts, 12, {1, 1})
+  defp build_margins(opts) do
+    Map.new([:margin_top, :margin_bottom, :margin_left, :margin_right], fn key ->
+      {key, LayoutOptions.non_negative!(key, Keyword.get(opts, key, 72))}
+    end)
   end
 
   defp build_image_create_options(opts) do
     opts = Keyword.validate!(opts, @image_create_opts_keys)
     page_size = validate_page_size!(Keyword.get(opts, :page_size, :letter))
-
-    margins =
-      Map.new([:margin_top, :margin_bottom, :margin_left, :margin_right], fn key ->
-        {key, LayoutOptions.non_negative!(key, Keyword.get(opts, key, 72))}
-      end)
+    margins = build_margins(opts)
 
     validate_image_area_fits!(Map.get(LayoutOptions.paper_sizes(), page_size, page_size), margins)
 
@@ -2535,25 +2476,6 @@ defmodule PdfElixide.Editor do
     end)
   end
 
-  defp create_layout(opts, font_size, scales) do
-    page_size = validate_page_size!(Keyword.get(opts, :page_size, :letter))
-    line_height = LayoutOptions.positive!(:line_height, Keyword.get(opts, :line_height, 1.5))
-
-    margins =
-      Map.new([:margin_top, :margin_bottom, :margin_left], fn key ->
-        {key, LayoutOptions.non_negative!(key, Keyword.get(opts, key, 72))}
-      end)
-
-    validate_layout_fits!(page_size, margins, {font_size, scales, line_height})
-
-    Map.merge(margins, %{
-      title: validate_text!(:title, Keyword.get(opts, :title)),
-      author: validate_text!(:author, Keyword.get(opts, :author)),
-      page_size: page_size,
-      line_height: line_height
-    })
-  end
-
   # Range only, as `LayoutOptions.non_negative!/2`: anything not recognized here is left to
   # the NIF's field decoder, which names `:page_size`.
   defp validate_page_size!({width, height}) when is_number(width) and is_number(height) do
@@ -2574,11 +2496,12 @@ defmodule PdfElixide.Editor do
     end
   end
 
-  defp validate_width_fits!(width, %{margin_left: left}) when is_number(left) do
-    if f32(left) >= f32(width) do
+  defp validate_width_fits!(width, %{margin_left: left, margin_right: right})
+       when is_number(left) and is_number(right) do
+    if f32(f32(width) - f32(left)) - f32(right) <= 0 do
       raise ArgumentError,
-            "invalid :margin_left, it leaves no room on a #{inspect(width)}-point-wide " <>
-              "page: #{inspect(left)}"
+            "invalid layout, margins left #{inspect(left)} and right #{inspect(right)} leave " <>
+              "no room on a #{inspect(width)}-point-wide page"
     end
   end
 
@@ -2588,7 +2511,7 @@ defmodule PdfElixide.Editor do
          width,
          height,
          %{margin_top: top, margin_bottom: bottom},
-         {font_size, {shortest_scale, tallest_scale}, line_height}
+         {font_size, {tallest_scale, shortest_scale}, line_height}
        )
        when is_number(top) and is_number(bottom) and is_number(font_size) and
               is_number(line_height) do
@@ -2637,13 +2560,17 @@ defmodule PdfElixide.Editor do
     incremental = Keyword.get(opts, :incremental, false)
     encryption = build_encryption_option(Keyword.get(opts, :encryption))
 
+    linearize = Keyword.get(opts, :linearize, false)
+
     validate_encryption_target!(incremental, encryption)
+    validate_linearize_target!(incremental, linearize)
 
     %{
       incremental: incremental,
       compress: Keyword.get(opts, :compress, true),
       garbage_collect: Keyword.get(opts, :garbage_collect, true),
-      encryption: encryption
+      encryption: encryption,
+      linearize: linearize
     }
   end
 
@@ -2662,6 +2589,14 @@ defmodule PdfElixide.Editor do
   end
 
   defp validate_encryption_target!(_incremental, _encryption), do: :ok
+
+  defp validate_linearize_target!(true, true) do
+    raise ArgumentError,
+          ":linearize cannot be combined with incremental: true — a linearized file " <>
+            "is written whole"
+  end
+
+  defp validate_linearize_target!(_incremental, _linearize), do: :ok
 
   # Value types are decoded by the NIF so errors name the option.
   defp build_open_options(opts) do
@@ -2687,11 +2622,6 @@ defmodule PdfElixide.Editor do
 
   defp validate_algorithm!(opts) do
     case Keyword.get(opts, :algorithm, :aes128) do
-      :aes256 ->
-        raise ArgumentError,
-              "invalid :algorithm, :aes256 output is not interoperable with all " <>
-                "supported readers; expected one of #{inspect(@algorithms)}"
-
       :rc4_40 ->
         raise ArgumentError,
               "invalid :algorithm, :rc4_40 cannot express the permission flags; " <>
@@ -2715,7 +2645,13 @@ defmodule PdfElixide.Editor do
   defp build_redaction_options(opts) do
     opts = Keyword.validate!(opts, @redaction_opts_keys)
 
-    redaction_options(opts)
+    # A redaction leaves these to `sanitize/2`, which also guards later writes.
+    %{
+      redaction_options(opts)
+      | scrub_metadata: false,
+        remove_javascript: false,
+        remove_embedded_files: false
+    }
   end
 
   # Option contract: see `__option_defaults__/1`.
@@ -2730,17 +2666,14 @@ defmodule PdfElixide.Editor do
       scrub_metadata: Keyword.get(opts, :scrub_metadata, true),
       remove_javascript: Keyword.get(opts, :remove_javascript, true),
       remove_embedded_files: Keyword.get(opts, :remove_embedded_files, true),
-      # Literal, not a `Keyword.get`: no validated key list admits it, because
-      # nothing upstream reads it.
-      optional_content: :strip_hidden,
+      strip_hidden_layers: Keyword.get(opts, :strip_hidden_layers, true),
       edge_padding: validate_edge_padding!(Keyword.get(opts, :edge_padding, 0.5)),
       default_fill:
         LayoutOptions.rgb!(
           :default_fill,
           Keyword.get(opts, :default_fill, %RGB{r: 0.0, g: 0.0, b: 0.0})
         ),
-      draw_default_overlay: Keyword.get(opts, :draw_default_overlay, true),
-      emit_redaction_artifacts: false
+      draw_default_overlay: Keyword.get(opts, :draw_default_overlay, true)
     }
   end
 
@@ -2761,7 +2694,6 @@ defmodule PdfElixide.Editor do
           | :redaction
           | :sanitize
           | :create
-          | :plain_text_create
           | :image_create
         ) :: map()
   def __option_defaults__(:open), do: build_open_options([])
@@ -2773,7 +2705,6 @@ defmodule PdfElixide.Editor do
   def __option_defaults__(:redaction), do: build_redaction_options([])
   def __option_defaults__(:sanitize), do: build_sanitize_options([])
   def __option_defaults__(:create), do: build_create_options([])
-  def __option_defaults__(:plain_text_create), do: build_plain_text_create_options([])
   def __option_defaults__(:image_create), do: build_image_create_options([])
 
   defimpl Inspect do

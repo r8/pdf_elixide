@@ -78,7 +78,7 @@ defmodule PdfElixide.LoggingTest do
     test "a page that degrades to empty text is silent while capture is off" do
       log = capture_log(fn -> assert {:ok, _} = extract(@broken) end)
 
-      refute log =~ "Page tree traversal failed"
+      refute log =~ "Page tree node 8 is Null"
     end
 
     test "the same page reports why its text is missing while capture is on" do
@@ -90,8 +90,7 @@ defmodule PdfElixide.LoggingTest do
           Logging.flush()
         end)
 
-      assert log =~ "Page tree traversal failed"
-      assert log =~ "Page index 2 not found"
+      assert log =~ "Page tree node 8 is Null"
     end
 
     test "a stream that fails to decrypt is reported at :error" do
@@ -113,7 +112,7 @@ defmodule PdfElixide.LoggingTest do
 
       log = capture_log(fn -> assert {:ok, _} = extract(@broken) end)
 
-      assert log =~ "Page tree traversal failed"
+      assert log =~ "Page tree node 8 is Null"
     end
 
     test "a clean document stays quiet at :warning" do
@@ -138,7 +137,7 @@ defmodule PdfElixide.LoggingTest do
           Document.close(doc)
         end)
 
-      assert log =~ "Page tree traversal failed"
+      assert log =~ "Page tree node 8 is Null"
     end
 
     test "turning capture off discards what was buffered but not forwarded" do
@@ -150,7 +149,7 @@ defmodule PdfElixide.LoggingTest do
 
       log = capture_log(fn -> assert 0 = Logging.flush() end)
 
-      refute log =~ "Page tree traversal failed"
+      refute log =~ "Page tree node 8 is Null"
     end
   end
 

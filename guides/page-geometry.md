@@ -35,8 +35,8 @@ Document.close(doc)
 `PdfElixide.Document.Page.width/1` and `PdfElixide.Document.Page.height/1` are
 that rect's `:width` and `:height`. All three are normalized to non-negative
 dimensions, none is turned to match a rotated page (see below), and a page with
-no `/MediaBox` anywhere above it is an `%PdfElixide.Error{reason: :invalid_pdf}`
-rather than an assumed page size. `PdfElixide.Document.Page.crop_box/1` reads
+no usable `/MediaBox` anywhere above it is read as US Letter, with a warning in
+`PdfElixide.Document.structured_warnings/1`. `PdfElixide.Document.Page.crop_box/1` reads
 the `/CropBox` — the part of that sheet a viewer shows — on the same terms,
 answering `nil` when there is none and reporting it as declared, which may be
 larger than the sheet. `PdfElixide.Document.Page.visible_box/1` is the two
@@ -48,17 +48,11 @@ intersected, and always answers a box. There is no reader for `/BleedBox`,
 Text extraction reads a page as a viewer shows it, so text lying **entirely**
 outside the crop box — a print master's slug line, a proof's marginal numbering
 — is not returned. `PdfElixide.Document.text/2`, `PdfElixide.Document.spans/2`,
-`PdfElixide.Document.words/2`, `PdfElixide.Document.text_lines/2`,
+`PdfElixide.Document.chars/2`, `PdfElixide.Document.words/2`, `PdfElixide.Document.text_lines/2`,
 `PdfElixide.Document.structured/2`, `PdfElixide.Document.search/2`,
 `PdfElixide.Document.to_markdown/2`, `PdfElixide.Document.to_html/2` and
 `PdfElixide.Document.to_plain_text/2` all omit it, at every arity. A run that
 straddles the crop edge is returned whole rather than cut.
-
-`PdfElixide.Document.chars/2` is the exception: it reports every glyph on the
-sheet, cropped away or not. A page can therefore yield characters that its own
-words and lines do not contain, so do not assemble text from
-`PdfElixide.Document.chars/2` and expect it to match
-`PdfElixide.Document.text/2`.
 
 The frame all of this is measured against is the crop box reduced to the media
 box, which `PdfElixide.Document.Page.visible_box/1` returns; a page with no
@@ -78,69 +72,53 @@ declare the same entry, the **nearest** one wins, per ISO 32000-1 §7.7.3.4.
 
 ## Rotated pages and extracted geometry
 
-A page may carry a `/Rotate` telling a viewer to display it turned — read it
-with `PdfElixide.Document.Page.rotation/1`. It does **not** mean every
-coordinate handed back is turned with it, and on a rotated page **the extractors
-do not all report in the same frame**:
+`PdfElixide.Document.Page.rotation/1` reports the display rotation. Extracted
+boxes can be in raw user space or in the displayed frame.
 
-  * `PdfElixide.Document.chars/1`, `PdfElixide.Document.spans/1`,
-    `PdfElixide.Document.structured/1`, `PdfElixide.Document.paths/1` — with
-    `PdfElixide.Document.rects/1` and `PdfElixide.Document.lines/1`, which are
-    the same values narrowed — and `PdfElixide.Document.images/1` stay in raw,
-    unrotated user space, whatever the rotation.
-  * `PdfElixide.Document.words/1`, `PdfElixide.Document.text_lines/1`, every box
-    `PdfElixide.Document.tables/1` reports — each table's own and its cells' —
-    the boxes on a `PdfElixide.Document.search/2` match and the spans
-    `PdfElixide.Document.running_regions/2` returns are mapped into the
-    **displayed** frame. The mapping is selective: a `180`-degree page maps
-    everything, while a `90`- or `270`-degree page maps only text whose own text
-    matrix is rotated, leaving a horizontal run raw.
+  * `PdfElixide.Document.spans/1`, `PdfElixide.Document.structured/1`,
+    `PdfElixide.Document.paths/1`, `PdfElixide.Document.rects/1`,
+    `PdfElixide.Document.lines/1` and `PdfElixide.Document.images/1` stay in
+    raw user space.
+  * `PdfElixide.Document.words/1`, `PdfElixide.Document.text_lines/1`,
+    `PdfElixide.Document.tables/1`, `PdfElixide.Document.search/2` and
+    `PdfElixide.Document.running_regions/2` may return displayed boxes.
+  * `PdfElixide.Document.chars/1` may return displayed boxes at 180 degrees.
+    At 90 or 270 degrees its boxes stay raw.
 
-For a span's physical extent, use its `:page_bbox`; it is in the same frame as
-that span's `:bbox`. See the "`:bbox` and `:page_bbox`" section of
+If most text needs the page rotation to read upright, the extractors that
+support the displayed frame map every box at 180 degrees and only sideways
+runs at 90 or 270 degrees. Otherwise the boxes stay raw. Page boxes always
+keep their raw dimensions.
+
+`PdfElixide.Document.spans/1` and `PdfElixide.Document.words/1` can therefore
+report different boxes for the same line. Compare boxes from one extractor, or
+convert them first.
+
+For the physical extent of a span, use its `:page_bbox`. It shares the frame
+of that span's `:bbox`. See the "`:bbox` and `:page_bbox`" section of
 `PdfElixide.Document.Span`.
-
-So on a `180`-degree page, `PdfElixide.Document.spans/1` and
-`PdfElixide.Document.words/1` describing the very same line report mirrored
-boxes. Compare or lay out boxes from **one** extractor, and use
-`PdfElixide.Document.chars/1` or `PdfElixide.Document.spans/1` when raw page
-space is what you want. Page boxes are likewise never swapped, so computing the
-displayed page size is the caller's job. A caller that only wants text is
-unaffected — the distinction matters when bounding boxes do.
 
 ### Telling which frame a box is in
 
-On a `180`-degree page every box in the second group is mapped. On a `90`- or
-`270`-degree page the key is the run's own text-matrix rotation: a
-`PdfElixide.Document.Word` or `PdfElixide.Document.Span` whose `:rotation` is
-other than `0.0` was mapped, and one whose `:rotation` is `0.0` is raw. A
-`PdfElixide.Document.TextLine` carries its `:words` and a
-`PdfElixide.Document.SearchMatch` its `:spans`, so both can be read the same
-way. A `PdfElixide.Document.Table.Cell`'s `:spans` are **not** a key: they
-report `0.0` whatever the run was drawn with. Each is cut from one word, so the
-entry of `PdfElixide.Document.words/2` with the same `:bbox` carries the real
-value.
+A `PdfElixide.Document.Word` or `PdfElixide.Document.Span` says so itself: its
+`:page_rotation` is `0` when the box is raw, and the page's rotation when the box
+was mapped. A `PdfElixide.Document.TextLine` carries its `:words` and a
+`PdfElixide.Document.SearchMatch` its `:spans`, so both can be read the same way.
+Do not decide from `PdfElixide.Document.Page.rotation/1` or a run's `:rotation`:
+neither says whether the box was mapped.
 
 ### Bringing boxes into one frame
 
-`PdfElixide.Geometry.Rect.to_user_space/3` maps a displayed box back into raw
-user space and `PdfElixide.Geometry.Rect.to_display_frame/3` does the opposite,
-each given the page's `PdfElixide.Document.Page.rotation/1` and raw
-`PdfElixide.Document.Page.media_box/1`. Map back before handing a box to a call
-that takes raw user space — `PdfElixide.Editor.add_redaction/3`,
-`PdfElixide.Editor.erase_region/3`, `PdfElixide.Editor.erase_regions/3`,
-`PdfElixide.Editor.set_crop_box/3` or `PdfElixide.Document.render/3`'s
-`:region` — and only a box that was mapped, since at `90` or `270` the inverse
-moves a raw box. Decide per run: a search match's `:bbox` is the union of its
-spans' boxes, and on a `90`- or `270`-degree page a match can cross from a
-horizontal run into a rotated one, leaving that union in neither frame.
+Convert extracted boxes to raw space before using them for redaction, erasing,
+crop boxes or a render's `:region`. Pass the run's `:page_rotation` and the
+raw `PdfElixide.Document.Page.media_box/1` to
+`PdfElixide.Geometry.Rect.to_user_space/3`. A rotation of `0` leaves the box
+as is. Convert a search match span by span because it can include runs in
+both frames.
 
-`PdfElixide.Document.text/2`'s `:region` goes the other way: it matches in the
-frame `PdfElixide.Document.words/1` reports in, so a box from `words/1` or
-`PdfElixide.Document.text_lines/1` goes straight in, and a raw box from
-`PdfElixide.Document.chars/1` or `PdfElixide.Document.spans/1` needs
-`PdfElixide.Geometry.Rect.to_display_frame/3` first on a `180`-degree page, or
-for a rotated run on a `90`- or `270`-degree page.
+`PdfElixide.Document.text/2` filters its `:region` in the same frame as
+`words/1` and `text_lines/1`. If the text boxes were mapped into the displayed
+frame, convert a raw filter box with `PdfElixide.Geometry.Rect.to_display_frame/3`.
 
 Given a document and an editor open on the same file:
 
@@ -149,18 +127,12 @@ alias PdfElixide.Document
 alias PdfElixide.Editor
 alias PdfElixide.Geometry.Rect
 
-page = Document.page!(doc, 0)
-rotation = Document.Page.rotation!(page)
-box = Document.Page.media_box!(page)
+box = doc |> Document.page!(0) |> Document.Page.media_box!()
 
 [match | _] = Document.search!(doc, "Confidential", 0)
 
 for span <- match.spans do
-  rect =
-    if rotation == 180 or span.rotation != 0.0,
-      do: Rect.to_user_space(span.page_bbox, rotation, box),
-      else: span.page_bbox
-
+  rect = Rect.to_user_space(span.page_bbox, span.page_rotation, box)
   Editor.add_redaction!(editor, 0, rect)
 end
 ```

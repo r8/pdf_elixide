@@ -183,7 +183,6 @@ defmodule PdfElixide.Form do
   a `PdfElixide.Editor` that includes values written with `put_value/3` but not
   yet saved, so filling and exporting need no write in between.
 
-  Prefer `:xfdf` when values may contain non-ASCII text.
   [Exporting field data](guides/forms.md#exporting-field-data) covers both
   formats and their field-value limitations.
   """
@@ -225,11 +224,12 @@ defmodule PdfElixide.Form do
   a nonbreaking space, raises `ArgumentError`; see
   [Text a field cannot hold](guides/forms.md#text-a-field-cannot-hold).
 
-  Button fields are limited to `/Yes` and `/Off`; check for `"Yes"` in the
-  field's `:on_states` before writing `true`. An unknown name, or a signature
-  field, answers `:not_found`. The [Forms](guides/forms.md) guide has both.
+  A check box takes `true` or `false`. A radio group takes the name of the state
+  to select, one of the field's `:on_states`; a name it does not have answers
+  `:unsupported`, as does a field the document stores inline. An unknown field
+  name, or a signature field, answers `:not_found`. The [Forms](guides/forms.md) guide has both.
 
-  Saved values rely on the viewer to redraw the field. See
+  Text the field's font cannot show is saved but not drawn. See
   [How a saved value is displayed](guides/forms.md#how-a-saved-value-is-displayed).
   """
   @spec put_value(Editor.t(), String.t(), Field.value()) ::
@@ -336,20 +336,16 @@ defmodule PdfElixide.Form do
   Marks every page's form fields for flattening.
 
   Flattening draws each field's appearance into the page content and removes the
-  interactive fields, so the written PDF is no longer fillable. Eligible saved
-  values with blank appearances are also redrawn. Output changes at the next
-  full write: `PdfElixide.Editor.save/3` without `:incremental`,
+  interactive fields, so the written PDF is no longer fillable. Output changes at
+  the next full write: `PdfElixide.Editor.save/3` without `:incremental`,
   or `PdfElixide.Editor.to_binary/2`. An incremental save is refused once a page
   is marked, and because the mark cannot be removed it stays refused for the life
   of the editor — reopen the source for an unflattened document.
 
   This also removes the AcroForm and all signature fields, so the saved document
-  is unsigned. `flatten/2` keeps the fields whose widgets survive.
+  is unsigned.
 
   A document carrying no form is not an error.
-
-  **Refused on an encrypted source**; filling is unaffected. See
-  [What an encrypted source cannot do](guides/encryption.md#what-an-encrypted-source-cannot-do).
 
   Returns the editor. Check `PdfElixide.Editor.flatten_warnings/1` after writing.
   See [Flattening](guides/forms.md#flattening) for text limits and recovery steps.
@@ -373,8 +369,7 @@ defmodule PdfElixide.Form do
   @doc """
   Marks the form fields of the page at the given zero-based index for flattening.
 
-  Deferred until the next full write, exactly as `flatten/1` is, and refused on
-  an encrypted source for the same reason. Unlike
+  Deferred until the next full write, exactly as `flatten/1` is. Unlike
   `flatten/1` the AcroForm is kept, rebuilt to hold only the fields that still
   have a widget on a page left unflattened; a field whose widgets do not name a
   page is kept as it was. A signature field is kept or dropped by that same rule,
@@ -422,7 +417,7 @@ defmodule PdfElixide.Form do
     end
 
     for text <- List.wrap(value), is_binary(text) do
-      LayoutOptions.field_text!("value for field #{inspect(name)}", text)
+      LayoutOptions.text_string!("value for field #{inspect(name)}", text)
     end
 
     :ok

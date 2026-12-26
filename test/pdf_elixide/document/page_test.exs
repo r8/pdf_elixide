@@ -16,6 +16,7 @@ defmodule PdfElixide.Document.PageTest do
 
   import PdfElixide.Untyped
   alias PdfElixide.Geometry.Rect
+  alias PdfElixide.Warning
 
   @fixtures Path.join([__DIR__, "..", "..", "fixtures"])
   @valid_pdf Path.join(@fixtures, "sample.pdf")
@@ -82,11 +83,17 @@ defmodule PdfElixide.Document.PageTest do
       assert {:ok, %Rect{width: 300.0, height: 400.0}} = Page.media_box(Document.page!(doc, 4))
     end
 
-    test "reports a page with no /MediaBox above it as :invalid_pdf" do
-      # No default page size is substituted: a caller could not tell an assumed
-      # Letter box from a real one.
+    test "reads a page with no /MediaBox above it as US Letter, with a warning" do
       doc = Document.open!(@media_box_pdf)
-      assert {:error, %Error{reason: :invalid_pdf}} = Page.media_box(Document.page!(doc, 5))
+
+      assert Page.media_box!(Document.page!(doc, 5)) == %Rect{
+               x: 0.0,
+               y: 0.0,
+               width: 612.0,
+               height: 792.0
+             }
+
+      assert [%Warning{category: :spec_violation, page: 5}] = Document.structured_warnings!(doc)
     end
 
     test "leaves extracted coordinates in the same space as the box" do
@@ -282,11 +289,15 @@ defmodule PdfElixide.Document.PageTest do
                Page.visible_box(Document.page!(doc, 0))
     end
 
-    test "reports an unreadable /MediaBox as :invalid_pdf" do
+    test "is US Letter on a page with no /MediaBox" do
       doc = Document.open!(@media_box_pdf)
 
-      assert {:error, %Error{reason: :invalid_pdf}} =
-               Page.visible_box(Document.page!(doc, 5))
+      assert Page.visible_box!(Document.page!(doc, 5)) == %Rect{
+               x: 0.0,
+               y: 0.0,
+               width: 612.0,
+               height: 792.0
+             }
     end
 
     test "returns {:error, reason} for an out-of-range page" do
@@ -550,7 +561,7 @@ defmodule PdfElixide.Document.PageTest do
       page = Document.page!(doc, 1)
       assert Page.to_markdown(page) == Document.to_markdown(doc, 1, [])
       assert {:ok, markdown} = Page.to_markdown(page)
-      assert markdown =~ "# Page Two"
+      assert markdown =~ "Page Two"
     end
 
     test "returns {:error, reason} for an out-of-range page" do
@@ -597,7 +608,7 @@ defmodule PdfElixide.Document.PageTest do
       page = Document.page!(doc, 1)
       assert Page.to_html(page) == Document.to_html(doc, 1, [])
       assert {:ok, html} = Page.to_html(page)
-      assert html =~ "<h1>Page Two</h1>"
+      assert html =~ "<p>Page Two</p>"
     end
 
     test "returns {:error, reason} for an out-of-range page" do

@@ -1,19 +1,14 @@
-// Use the bounded field-tree walk: upstream's enumerator aborts on cyclic `/Kids`.
-
 use std::collections::HashMap;
 
 use cms::{
-    cert::{
-        x509::{
-            name::{Name, RdnSequence, RelativeDistinguishedName},
-            spki::AlgorithmIdentifierOwned,
-            time::Time,
-            Certificate,
-        },
-        CertificateChoices,
+    cert::x509::{
+        name::{Name, RdnSequence, RelativeDistinguishedName},
+        spki::AlgorithmIdentifierOwned,
+        time::Time,
+        Certificate,
     },
     content_info::ContentInfo,
-    signed_data::{SignedData, SignerIdentifier},
+    signed_data::SignedData,
 };
 use der::{
     asn1::{
@@ -25,10 +20,10 @@ use der::{
 use pdf_oxide::{
     object::{Object, ObjectRef},
     signatures::{
-        classify_pades_level, parse_pdf_date_to_epoch, read_dss, verify_signer,
-        verify_signer_detached, ByteRangeCalculator, DocumentSecurityStore, HashAlgorithm,
-        PadesLevel, SignatureInfo, SignatureSubFilter, SignatureVerifier, SignerVerify, Timestamp,
-        VriEntry,
+        classify_pades_level, extract_signer_certificate_der, parse_pdf_date_to_epoch, read_dss,
+        verify_signer, verify_signer_detached, ByteRangeCalculator, DocumentSecurityStore,
+        HashAlgorithm, PadesLevel, SignatureInfo, SignatureSubFilter, SignatureVerifier,
+        SignerVerify, Timestamp, VriEntry,
     },
     PdfDocument,
 };
@@ -43,7 +38,6 @@ use crate::{
     error::{contain_panic, tagged_err, to_nif_err},
     form_tree,
     resource::{DocumentResource, EditorResource},
-    text_string::decode_pdf_text_string,
     warnings,
 };
 
@@ -68,13 +62,14 @@ pub struct SignatureNif<'a> {
     contents: Option<Term<'a>>,
 }
 
-fn sub_filter_to_nif(sub_filter: SignatureSubFilter) -> SubFilterNif {
-    match sub_filter {
+fn sub_filter_to_nif(sub_filter: SignatureSubFilter) -> Option<SubFilterNif> {
+    Some(match sub_filter {
         SignatureSubFilter::Pkcs7Detached => SubFilterNif::Pkcs7Detached,
         SignatureSubFilter::Pkcs7Sha1 => SubFilterNif::Pkcs7Sha1,
         SignatureSubFilter::CadesDetached => SubFilterNif::CadesDetached,
         SignatureSubFilter::Rfc3161 => SubFilterNif::Rfc3161,
-    }
+        SignatureSubFilter::X509RsaSha1 => return None,
+    })
 }
 
 fn signature_to_nif<'a>(
@@ -95,7 +90,7 @@ fn signature_to_nif<'a>(
         reason: info.reason,
         location: info.location,
         contact_info: info.contact_info,
-        sub_filter: info.sub_filter.map(sub_filter_to_nif),
+        sub_filter: info.sub_filter.and_then(sub_filter_to_nif),
         byte_range: info.byte_range,
         contents,
     })
@@ -188,22 +183,6 @@ fn resolve(doc: &PdfDocument, obj: &Object) -> NifResult<Object> {
     doc.resolve_object(obj).map_err(to_nif_err)
 }
 
-// Upstream decodes these PDF text strings as UTF-8, so re-read them before the
-// lossy values escape. `/M` uses the same decoder as metadata dates.
-fn redecode_text(dict: &HashMap<String, Object>, info: &mut SignatureInfo) {
-    let text = |key: &str| {
-        dict.get(key)
-            .and_then(Object::as_string)
-            .map(decode_pdf_text_string)
-    };
-
-    info.signer_name = text("Name");
-    info.signing_time = text("M");
-    info.reason = text("Reason");
-    info.location = text("Location");
-    info.contact_info = text("ContactInfo");
-}
-
 // Keep listing and counting on the same per-value classification rule.
 fn signature_dict(doc: &PdfDocument, value: &Object) -> NifResult<Option<Object>> {
     let sig_dict = resolve(doc, value)?;
@@ -234,14 +213,9 @@ fn signature_infos(doc: &PdfDocument) -> NifResult<Vec<(SignatureInfo, Option<St
             continue;
         };
 
-        let mut info = verifier
+        let info = verifier
             .extract_signature_info(&sig_dict)
             .map_err(to_nif_err)?;
-
-        // Avoid panicking in the NIF even though `signature_dict` checked this.
-        if let Some(dict) = sig_dict.as_dict() {
-            redecode_text(dict, &mut info);
-        }
 
         out.push((info, field_name));
     }
@@ -602,8 +576,7 @@ fn signature_certificate<'a>(
 ) -> NifResult<CertificateNif<'a>> {
     contain_panic(|| {
         let blob = cms_blob(contents.as_deref())?;
-        let certificate = signer_certificate(blob)
-            .map_err(|MalformedCms(reason)| tagged_err(atoms::invalid_pdf(), reason))?;
+        let certificate = signer_certificate(blob).map_err(to_nif_err)?;
 
         certificate_to_nif(env, &certificate)
     })
@@ -769,20 +742,12 @@ fn certificates_to_nif<'a>(
 fn signature_signing_time(signing_time: Option<String>) -> Option<i64> {
     signing_time
         .as_deref()
-        .filter(|date| well_formed_pdf_date(date))
         .and_then(parse_pdf_date_to_epoch)
         .filter(|secs| representable_epoch(*secs))
 }
 
-// Reject values upstream would normalize into a different date while preserving
-// its accepted PDF date spellings.
-pub(crate) fn well_formed_pdf_date(date: &str) -> bool {
-    well_formed_pdf_date_len(date).is_some()
-}
-
-// The length of the well-formed prefix, `D:` included. Bytes past it are
-// tolerated here because real producers append to a `Z`; a writer compares
-// this against the whole input instead.
+// The length of the well-formed prefix, `D:` included, which a writer compares
+// against the whole input.
 pub(crate) fn well_formed_pdf_date_len(date: &str) -> Option<usize> {
     let prefix = if date.starts_with("D:") { 2 } else { 0 };
     let bytes = &date.as_bytes()[prefix..];
@@ -876,49 +841,11 @@ fn days_in_month(year: u32, month: u32) -> u32 {
     }
 }
 
-// Match upstream verification's private signer selection. Its
-// `SubjectKeyIdentifier` path falls back to the first certificate.
-fn signer_certificate(cms: &[u8]) -> Result<Certificate, MalformedCms> {
-    signer_certificate_in(&signed_data_of(cms)?)
-}
+fn signer_certificate(cms: &[u8]) -> pdf_oxide::Result<Certificate> {
+    let der = extract_signer_certificate_der(cms)?;
 
-fn signer_certificate_in(signed: &SignedData) -> Result<Certificate, MalformedCms> {
-    let signer = signed
-        .signer_infos
-        .0
-        .iter()
-        .next()
-        .ok_or(MalformedCms("signature /Contents carries no SignerInfo"))?;
-    let certificates = signed
-        .certificates
-        .as_ref()
-        .ok_or(MalformedCms("signature /Contents carries no certificates"))?;
-
-    let named = certificates
-        .0
-        .iter()
-        .filter_map(as_certificate)
-        .find(|cert| match &signer.sid {
-            SignerIdentifier::IssuerAndSerialNumber(issuer_and_serial) => {
-                *cert.tbs_certificate().issuer() == issuer_and_serial.issuer
-                    && *cert.tbs_certificate().serial_number() == issuer_and_serial.serial_number
-            }
-            SignerIdentifier::SubjectKeyIdentifier(_) => true,
-        });
-
-    named
-        .or_else(|| certificates.0.iter().filter_map(as_certificate).next())
-        .cloned()
-        .ok_or(MalformedCms(
-            "signature /Contents carries no X.509 signer certificate",
-        ))
-}
-
-fn as_certificate(choice: &CertificateChoices) -> Option<&Certificate> {
-    match choice {
-        CertificateChoices::Certificate(cert) => Some(cert),
-        _ => None,
-    }
+    Certificate::from_der(&der)
+        .map_err(|_| pdf_oxide::Error::InvalidPdf("signer certificate cannot be read".to_string()))
 }
 
 const OID_SIGNING_CERTIFICATE: ObjectIdentifier =
@@ -1055,7 +982,7 @@ fn bound_to_certificate(blob: &[u8], verdict: SignerVerify) -> NifResult<SignerV
 
     let malformed = |MalformedCms(reason)| tagged_err(atoms::invalid_pdf(), reason);
     let signed = signed_data_of(blob).map_err(malformed)?;
-    let certificate = signer_certificate_in(&signed).map_err(malformed)?;
+    let certificate = signer_certificate(blob).map_err(to_nif_err)?;
 
     Ok(
         match certificate_binding(&signed, &certificate).map_err(malformed)? {
@@ -1578,7 +1505,7 @@ mod tests {
         signed_data::{SignerInfo, SignerInfos},
     };
     use der::{asn1::SetOfVec, Any, Tag};
-    use pdf_oxide::signatures::{extract_signer_certificate_der, SigningCredentials};
+    use pdf_oxide::signatures::SigningCredentials;
 
     use super::*;
 
@@ -1693,40 +1620,10 @@ mod tests {
         assert_eq!(encapsulated_sha1_digest(&retagged), None);
     }
 
-    #[test]
-    fn upstream_still_returns_the_first_certificate_rather_than_the_signer() {
-        let blob = signature_blob("form_signature_chain.pdf");
-
-        let theirs = extract_signer_certificate_der(&blob).expect("upstream picks one");
-        let ours = signer_certificate(&blob)
-            .expect("the SID names one")
-            .to_der()
-            .expect("ours re-encodes");
-
-        assert_ne!(
-            theirs, ours,
-            "upstream now matches the signer; delete signer_certificate, not this assertion"
-        );
-    }
-
-    #[test]
-    fn upstream_still_normalizes_an_out_of_range_pdf_date() {
-        for (claim, normalizes_to) in [
-            // February 31st lands on March 2nd.
-            ("D:20240231000000Z", "D:20240302000000Z"),
-            // An hour of 99 adds four days and three hours.
-            ("D:20240101990000Z", "D:20240105030000Z"),
-            // An offset of 99 hours subtracts them.
-            ("D:20240101000000+99'00'", "D:20231227210000Z"),
-            // A field that is present but not digits reads as an absent one.
-            ("D:2024AB", "D:20240101000000Z"),
-        ] {
-            assert_eq!(
-                parse_pdf_date_to_epoch(claim),
-                parse_pdf_date_to_epoch(normalizes_to),
-                "upstream now refuses {claim}; delete well_formed_pdf_date, not this assertion"
-            );
-        }
+    fn readable(date: &str) -> bool {
+        let read = parse_pdf_date_to_epoch(date).is_some();
+        assert_eq!(read, well_formed_pdf_date_len(date).is_some(), "{date}");
+        read
     }
 
     // No fixture carries a malformed `/M`: a signer writes the date from a clock.
@@ -1781,7 +1678,7 @@ mod tests {
             "D:20241231000000Z",
             "D:20240421120000+23'59'",
         ] {
-            assert!(well_formed_pdf_date(date), "{date}");
+            assert!(readable(date), "{date}");
         }
     }
 
@@ -1812,7 +1709,7 @@ mod tests {
             "D:20240421120000+3'00'",
             "D:20240421120000+",
         ] {
-            assert!(!well_formed_pdf_date(date), "{date}");
+            assert!(!readable(date), "{date}");
         }
     }
 
@@ -1824,26 +1721,9 @@ mod tests {
         assert_eq!(days_in_month(1900, 2), 28);
         assert_eq!(days_in_month(2023, 2), 28);
 
-        assert!(well_formed_pdf_date("D:20240229000000Z"));
-        assert!(!well_formed_pdf_date("D:20230229000000Z"));
-        assert!(!well_formed_pdf_date("D:19000229000000Z"));
-    }
-
-    // The complement: with one certificate the first *is* the signer.
-    #[test]
-    fn signer_certificate_matches_upstream_on_a_single_certificate_blob() {
-        for name in ["form_signature_cms.pdf", "form_signature_pades.pdf"] {
-            let blob = signature_blob(name);
-
-            assert_eq!(
-                signer_certificate(&blob)
-                    .expect("ours")
-                    .to_der()
-                    .expect("ours re-encodes"),
-                extract_signer_certificate_der(&blob).expect("theirs"),
-                "{name}"
-            );
-        }
+        assert!(readable("D:20240229000000Z"));
+        assert!(!readable("D:20230229000000Z"));
+        assert!(!readable("D:19000229000000Z"));
     }
 
     fn name_of(rendered: &str) -> Name {
@@ -2048,8 +1928,9 @@ mod tests {
 
     #[test]
     fn binds_a_pades_signature_to_its_certificate() {
-        let signed = signed_data_of(&signature_blob("form_signature_pades.pdf")).expect("CMS");
-        let certificate = signer_certificate_in(&signed).expect("the signer");
+        let blob = signature_blob("form_signature_pades.pdf");
+        let signed = signed_data_of(&blob).expect("CMS");
+        let certificate = signer_certificate(&blob).expect("the signer");
 
         assert_eq!(
             binding_of(&signed, &certificate),
@@ -2059,8 +1940,9 @@ mod tests {
 
     #[test]
     fn finds_no_binding_in_a_signature_without_the_attribute() {
-        let signed = signed_data_of(&signature_blob("form_signature_cms.pdf")).expect("CMS");
-        let certificate = signer_certificate_in(&signed).expect("the signer");
+        let blob = signature_blob("form_signature_cms.pdf");
+        let signed = signed_data_of(&blob).expect("CMS");
+        let certificate = signer_certificate(&blob).expect("the signer");
 
         assert_eq!(
             binding_of(&signed, &certificate),
@@ -2070,8 +1952,9 @@ mod tests {
 
     #[test]
     fn refuses_another_certificate_over_the_signers_key() {
-        let signed = signed_data_of(&signature_blob("form_signature_pades.pdf")).expect("CMS");
-        let certificate = signer_certificate_in(&signed).expect("the signer");
+        let blob = signature_blob("form_signature_pades.pdf");
+        let signed = signed_data_of(&blob).expect("CMS");
+        let certificate = signer_certificate(&blob).expect("the signer");
         let subject =
             common_name_of(Any::new(Tag::Utf8String, b"Mallory".to_vec()).expect("a UTF8String"));
         let other = Certificate::from_der(&certificate_with_subject(&certificate, &subject))
@@ -2087,8 +1970,9 @@ mod tests {
     fn with_ess_attributes(
         build: impl FnOnce(&Certificate) -> Vec<Attribute>,
     ) -> (SignedData, Certificate) {
-        let mut signed = signed_data_of(&signature_blob("form_signature_pades.pdf")).expect("CMS");
-        let certificate = signer_certificate_in(&signed).expect("the signer");
+        let blob = signature_blob("form_signature_pades.pdf");
+        let mut signed = signed_data_of(&blob).expect("CMS");
+        let certificate = signer_certificate(&blob).expect("the signer");
         let mut signer = signed.signer_infos.0.get(0).expect("a signer").clone();
         let mut attributes = signer
             .signed_attrs
@@ -2264,10 +2148,10 @@ mod tests {
     #[test]
     fn signatures_match_upstream_enumerate() {
         let doc = fixture("form_signature.pdf");
-        let mut upstream_doc = fixture("form_signature.pdf");
+        let upstream_doc = fixture("form_signature.pdf");
 
         let ours = infos_of(&doc).expect("local enumeration");
-        let theirs = pdf_oxide::signatures::enumerate_signatures(&mut upstream_doc)
+        let theirs = pdf_oxide::signatures::enumerate_signatures(&upstream_doc)
             .expect("upstream enumeration");
 
         assert_eq!(ours.len(), theirs.len());
@@ -2278,22 +2162,6 @@ mod tests {
         assert_eq!(
             ours.first().and_then(|info| info.contents.as_deref()),
             theirs.first().and_then(|info| info.contents.as_deref())
-        );
-    }
-
-    #[test]
-    fn upstream_still_misses_an_inherited_signature_field() {
-        let doc = fixture("form_signature_edge.pdf");
-        let mut upstream_doc = fixture("form_signature_edge.pdf");
-
-        let ours = infos_of(&doc).expect("local enumeration");
-        let theirs = pdf_oxide::signatures::enumerate_signatures(&mut upstream_doc)
-            .expect("upstream enumeration");
-
-        assert_eq!(ours.len(), 1, "the inherited /Sig leaf is ours to find");
-        assert!(
-            theirs.is_empty(),
-            "upstream now resolves an inherited /FT: {theirs:?}"
         );
     }
 
@@ -2669,64 +2537,6 @@ mod tests {
     }
 
     #[test]
-    fn upstream_still_rejects_a_zero_padded_contents() {
-        let doc = fixture("form_signature_cms.pdf");
-        let infos = infos_of(&doc).expect("local enumeration");
-        let padded = infos[0]
-            .contents
-            .as_deref()
-            .expect("the CMS fixture carries /Contents");
-
-        let trimmed = trim_der_padding(padded);
-        assert!(trimmed.len() < padded.len(), "fixture must carry padding");
-
-        assert!(
-            verify_signer(padded).is_err(),
-            "upstream now reads a padded /Contents; the DER bound is no longer load-bearing"
-        );
-        assert!(verify_signer(trimmed).is_ok());
-    }
-
-    // The certificate path reaches `ContentInfo::from_der` independently of the
-    // verify path, so it can stop needing the DER bound on its own.
-    #[test]
-    fn upstream_still_rejects_a_zero_padded_certificate_blob() {
-        let doc = fixture("form_signature_cms.pdf");
-        let infos = infos_of(&doc).expect("local enumeration");
-        let padded = infos[0]
-            .contents
-            .as_deref()
-            .expect("the CMS fixture carries /Contents");
-
-        let trimmed = trim_der_padding(padded);
-        assert!(trimmed.len() < padded.len(), "fixture must carry padding");
-
-        assert!(
-            extract_signer_certificate_der(padded).is_err(),
-            "upstream now reads a padded /Contents here; the DER bound is no longer \
-             load-bearing on the certificate path"
-        );
-        assert!(extract_signer_certificate_der(trimmed).is_ok());
-    }
-
-    #[test]
-    fn upstream_still_decodes_signature_text_leniently() {
-        let mut doc = fixture("form_signature_utf16.pdf");
-
-        let theirs =
-            pdf_oxide::signatures::enumerate_signatures(&mut doc).expect("upstream enumeration");
-        let signer = theirs
-            .first()
-            .and_then(|info| info.signer_name.as_deref())
-            .expect("upstream reports a /Name");
-
-        assert!(
-            signer.contains('\u{FFFD}'),
-            "upstream now decodes /Name as a text string: {signer:?}"
-        );
-    }
-
-    #[test]
     fn upstream_still_conflates_an_empty_dss_with_an_absent_one() {
         let present_but_unreadable = fixture("signature_dss_empty.pdf");
         let absent = fixture("sample.pdf");
@@ -2819,28 +2629,6 @@ mod tests {
             blob.windows(value.len()).any(|w| w == value),
             "the signature octets are not in the blob verbatim; as_bytes may have \
              started returning the DER TLV"
-        );
-    }
-
-    #[test]
-    fn upstream_still_rejects_a_zero_padded_timestamp_token() {
-        let doc = fixture("signature_doctimestamp.pdf");
-        let padded = infos_of(&doc)
-            .expect("local enumeration")
-            .pop()
-            .expect("one signature")
-            .contents
-            .expect("contents");
-        let trimmed = trim_der_padding(&padded);
-
-        assert!(trimmed.len() < padded.len(), "fixture must carry padding");
-        assert!(
-            Timestamp::from_der(&padded).is_err(),
-            "upstream now tolerates a zero-padded timestamp token"
-        );
-        assert!(
-            Timestamp::from_der(trimmed).is_ok(),
-            "the trimmed token must still parse"
         );
     }
 }

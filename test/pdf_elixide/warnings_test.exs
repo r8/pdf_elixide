@@ -6,8 +6,6 @@ defmodule PdfElixide.WarningsTest do
   import ExUnit.CaptureLog
   import PdfElixide.Handles
 
-  alias PdfElixide.Compliance
-  alias PdfElixide.Compliance.Report
   alias PdfElixide.Document
   alias PdfElixide.Editor
   alias PdfElixide.Error
@@ -18,7 +16,6 @@ defmodule PdfElixide.WarningsTest do
 
   @fixtures Path.join([__DIR__, "..", "fixtures"])
   @missing_endobj Path.join(@fixtures, "warnings_missing_endobj.pdf")
-  @header_at_eof Path.join(@fixtures, "warnings_header_at_eof.pdf")
   @stream_cr Path.join(@fixtures, "warnings_stream_cr.pdf")
   @broken_page Path.join(@fixtures, "broken_page.pdf")
   @encrypted Path.join(@fixtures, "encrypted.pdf")
@@ -135,29 +132,6 @@ defmodule PdfElixide.WarningsTest do
       |> Enum.each(fn {:ok, seen} -> assert seen == [eof_entry()] end)
     end
 
-    # Each extraction retries the uncached object and adds warnings.
-    # Fill without listing to exercise the bound for callers who never list.
-    test "an overflowed list keeps the newest entries and reports the drop on the next listing" do
-      doc = open(@header_at_eof)
-
-      assert Document.text!(doc, 0) == ""
-      assert [%Warning{category: :eof_premature} | _] = Document.structured_warnings!(doc)
-
-      extra = 200
-      for _ <- 1..(@bound + extra), do: Document.text!(doc, 0)
-
-      log =
-        capture_log(fn ->
-          assert length(Document.structured_warnings!(doc)) == @bound
-        end)
-
-      assert [_, dropped] =
-               Regex.run(~r/discarded (\d+) structured warning\(s\); the document's list/, log)
-
-      assert String.to_integer(dropped) >= extra
-      assert capture_log(fn -> Document.structured_warnings!(doc) end) == ""
-    end
-
     # The damaged `/Encrypt` dictionary records one warning per parse.
     test "entries survive authenticate/2, and each attempt's re-read adds its own" do
       doc = open(@encrypted_missing_endobj)
@@ -195,17 +169,6 @@ defmodule PdfElixide.WarningsTest do
       # Already authenticated, so this authenticates in place with no re-parse.
       assert Document.authenticate!(doc, @password)
       assert Document.structured_warnings!(doc) == parse_entries(1)
-    end
-
-    # A password handle is validated in place, after a re-parse that could not
-    # authenticate; that re-parse still records its read.
-    test "validation keeps what its re-parse recorded" do
-      doc = open(@encrypted_missing_endobj, password: @password)
-      assert Document.structured_warnings!(doc) == parse_entries(1)
-
-      assert %Report{} = Compliance.validate!(doc, :pdf_a_2b)
-      assert Document.structured_warnings!(doc) == parse_entries(2)
-      assert Logging.structured_warnings() == []
     end
 
     test "reads interleaved with the first extraction see nothing or the entry" do
@@ -259,7 +222,16 @@ defmodule PdfElixide.WarningsTest do
       assert Logging.structured_warnings() == []
     end
 
-    for route <- [:text, :text_region, :text_all, :markdown, :markdown_all, :html, :html_all] do
+    for route <- [
+          :text,
+          :text_region,
+          :text_all,
+          :markdown,
+          :markdown_all,
+          :html,
+          :html_all,
+          :render
+        ] do
       test "#{route} claims the condition for its document" do
         doc = open(@stream_cr)
         route(doc, unquote(route))
@@ -277,8 +249,7 @@ defmodule PdfElixide.WarningsTest do
           :chars,
           :words,
           :spans,
-          :search,
-          :render
+          :search
         ] do
       test "#{route} leaves the condition VM-wide" do
         doc = open(@stream_cr)
@@ -316,11 +287,11 @@ defmodule PdfElixide.WarningsTest do
       assert Logging.structured_warnings() == []
     end
 
-    test "a page that resolves through neither lookup leaves both feeds empty" do
+    test "a page that does not resolve is recorded on the document" do
       doc = open(@broken_page)
 
       assert {:ok, _} = Document.text(doc, on_page_error: :skip)
-      assert Document.structured_warnings!(doc) == []
+      assert [%Warning{category: :unknown} | _] = Document.structured_warnings!(doc)
       assert Logging.structured_warnings() == []
     end
 

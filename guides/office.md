@@ -125,9 +125,7 @@ back = Document.from_binary!(Office.to_pdf!(docx))
 :ok = Document.close(back)
 ```
 
-A `:flow` DOCX comes back with one page per source page, except that a last
-page with no text on it can be lost; blank pages earlier in the document are
-kept.
+A `:flow` DOCX comes back with one page per source page.
 
 XLSX exports keep their pages through a round trip in either mode, and PPTX
 exports do too unless a very long document had pages combined onto shared

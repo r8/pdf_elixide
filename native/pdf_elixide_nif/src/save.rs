@@ -1,18 +1,14 @@
 // What a write is given, and what it must refuse rather than write a file
 // that ignores a setting or the editor's state.
 
-use pdf_oxide::{
-    compliance::PdfAPart,
-    editor::{DocumentEditor, EncryptionAlgorithm, EncryptionConfig, Permissions, SaveOptions},
-    object::Object,
-    PdfDocument,
-};
+use pdf_oxide::editor::{EncryptionAlgorithm, EncryptionConfig, Permissions, SaveOptions};
 use rustler::{Atom, NifMap, NifResult, NifUnitEnum};
 
 use crate::{
     atoms,
     error::tagged_err,
     open_editor::{OpenEditor, Rebuild},
+    pages::has_inherited_page_attributes,
 };
 
 // Variant spelling determines the public atom: `Rc4_128` yields `:rc4_128`.
@@ -21,6 +17,7 @@ use crate::{
 pub enum EncryptionAlgorithmNif {
     Rc4_128,
     Aes128,
+    Aes256,
 }
 
 impl From<EncryptionAlgorithmNif> for EncryptionAlgorithm {
@@ -28,6 +25,7 @@ impl From<EncryptionAlgorithmNif> for EncryptionAlgorithm {
         match a {
             EncryptionAlgorithmNif::Rc4_128 => EncryptionAlgorithm::Rc4_128,
             EncryptionAlgorithmNif::Aes128 => EncryptionAlgorithm::Aes128,
+            EncryptionAlgorithmNif::Aes256 => EncryptionAlgorithm::Aes256,
         }
     }
 }
@@ -77,6 +75,7 @@ impl From<EncryptionNif> for EncryptionConfig {
             owner_password: e.owner_password,
             algorithm: e.algorithm.into(),
             permissions: e.permissions.into(),
+            encrypt_metadata: true,
         }
     }
 }
@@ -87,6 +86,7 @@ pub struct SaveOptionsNif {
     pub incremental: bool,
     pub compress: bool,
     pub garbage_collect: bool,
+    pub linearize: bool,
     pub encryption: Option<EncryptionNif>,
 }
 
@@ -95,10 +95,10 @@ impl From<SaveOptionsNif> for SaveOptions {
         SaveOptions {
             incremental: o.incremental,
             compress: o.compress,
-            // Upstream reads this nowhere; spelled out so the literal stays exhaustive.
-            linearize: false,
+            linearize: o.linearize,
             garbage_collect: o.garbage_collect,
             encryption: o.encryption.map(Into::into),
+            object_streams: false,
         }
     }
 }
@@ -110,97 +110,20 @@ fn save_options_valid(_options: SaveOptionsNif) -> Atom {
 }
 
 // Incremental output copies the original bytes, retaining removed content.
-pub(crate) fn ensure_redaction_survives_save(
+pub(crate) fn ensure_scrub_is_not_incremental(
     editor: &OpenEditor,
     options: &SaveOptionsNif,
 ) -> NifResult<()> {
-    if options.incremental && editor.redacted() {
+    if options.incremental && editor.sanitized() {
         return Err(tagged_err(
             atoms::unsupported(),
-            "This editor has applied a destructive redaction or sanitization, which an \
-             incremental save does not carry: the update would append to the original \
-             bytes and leave the removed content readable. Save a full rewrite instead.",
+            "This editor has sanitized the document, which an incremental save does not \
+             carry: the update would append to the original bytes and leave the removed \
+             content readable. Save a full rewrite instead.",
         ));
     }
 
     Ok(())
-}
-
-// Refuse a rewrite that would drop cleartext XMP and leave a dangling catalog entry.
-fn carries_unencryptable_metadata(editor: &OpenEditor) -> bool {
-    if !editor.source().is_encrypted() || editor.xmp_scrubbed() {
-        return false;
-    }
-
-    if !declares_cleartext_metadata(editor.source()) {
-        return false;
-    }
-
-    carries_metadata_stream(editor.source())
-}
-
-// `/Metadata null` is absent (ISO 32000 §7.3.9), so the entry is resolved rather
-// than counted: only a stream reaches the writer's decrypt-on-copy and is dropped.
-fn carries_metadata_stream(doc: &PdfDocument) -> bool {
-    let Ok(catalog) = doc.catalog() else {
-        return false;
-    };
-
-    let Some(entry) = catalog.as_dict().and_then(|dict| dict.get("Metadata")) else {
-        return false;
-    };
-
-    match doc.resolve_object(entry) {
-        Ok(resolved) => matches!(resolved, Object::Stream { .. }),
-        // An entry the reader cannot load is the loss this refusal is for.
-        Err(_) => true,
-    }
-}
-
-// An absent or unreadable `/EncryptMetadata` takes its default value, `true`.
-// Either spelling may be indirect; treating that shape as absent would lose XMP.
-fn declares_cleartext_metadata(doc: &PdfDocument) -> bool {
-    let Some(encrypt) = doc.trailer().as_dict().and_then(|dict| dict.get("Encrypt")) else {
-        return false;
-    };
-
-    let Ok(encrypt) = doc.resolve_object(encrypt) else {
-        return false;
-    };
-
-    let flag = encrypt
-        .as_dict()
-        .and_then(|dict| dict.get("EncryptMetadata"))
-        .and_then(|flag| doc.resolve_object(flag).ok());
-
-    matches!(flag, Some(Object::Boolean(false)))
-}
-
-pub(crate) fn ensure_metadata_survives_save(
-    editor: &OpenEditor,
-    options: &SaveOptionsNif,
-) -> NifResult<()> {
-    // An incremental update never reaches the decrypt-on-copy, so nothing is
-    // lost; encryption owns that refusal (`ensure_incremental_is_not_encrypted`).
-    if options.incremental {
-        return Ok(());
-    }
-
-    ensure_rewrite_keeps_metadata(editor)
-}
-
-pub(crate) fn ensure_rewrite_keeps_metadata(editor: &OpenEditor) -> NifResult<()> {
-    if !carries_unencryptable_metadata(editor) {
-        return Ok(());
-    }
-
-    Err(tagged_err(
-        atoms::unsupported(),
-        "This encrypted source stores its XMP metadata unencrypted, which cannot \
-         be preserved by a rewrite. Nothing has been written. Remove the metadata \
-         with sanitize(editor, scrub_metadata: true, remove_javascript: false, \
-         remove_embedded_files: false), then retry.",
-    ))
 }
 
 // GC must drop orphaned /ObjStm containers or their scrubbed values survive.
@@ -208,6 +131,18 @@ pub(crate) fn ensure_scrub_survives_save(
     editor: &OpenEditor,
     options: &SaveOptionsNif,
 ) -> NifResult<()> {
+    // A signed document is saved as an incremental update unless its signatures
+    // may go, and an update keeps the original bytes.
+    if editor.sanitized() && !editor.signatures_may_go() && editor.signing().signed != Some(false) {
+        return Err(tagged_err(
+            atoms::unsupported(),
+            "This editor has sanitized a document that is signed, or whose signature \
+             fields cannot all be read. Saving it while keeping its \
+             signatures would leave the removed content in the file. Nothing has been \
+             written. Call PdfElixide.Editor.allow_invalidating_signatures/1, then save.",
+        ));
+    }
+
     if !options.garbage_collect && editor.sanitized() {
         return Err(tagged_err(
             atoms::unsupported(),
@@ -222,59 +157,63 @@ pub(crate) fn ensure_scrub_survives_save(
     Ok(())
 }
 
-// Keep this before source and pending-edit checks so encryption owns the reason.
-pub(crate) fn ensure_incremental_is_not_encrypted(
-    editor: &DocumentEditor,
-    options: &SaveOptionsNif,
-) -> NifResult<()> {
-    if options.incremental && editor.source().is_encrypted() {
-        return Err(tagged_err(
-            atoms::unsupported(),
-            "This encrypted source cannot be saved incrementally. Nothing has been \
-             written. Save a full rewrite instead.",
-        ));
-    }
-
-    Ok(())
-}
-
-// Unreachable for an encrypted source only because the encryption guard runs
-// first: `editor_open`'s `EncryptedPdf` route builds through `from_document`,
-// which clears the source path while Elixir keeps it, so this message would
-// contradict `Editor.source_path/1` on that handle.
-pub(crate) fn ensure_incremental_has_a_source(
+// A redacted widget or annotation can sit in an /ObjStm container, which only GC
+// drops.
+pub(crate) fn ensure_redaction_survives_save(
     editor: &OpenEditor,
     options: &SaveOptionsNif,
 ) -> NifResult<()> {
-    if !options.incremental {
-        return Ok(());
-    }
-
-    if editor.source_path().is_empty() {
+    if !options.incremental && !options.garbage_collect && editor.redacts() {
         return Err(tagged_err(
             atoms::unsupported(),
-            "This editor was built from a binary, which an incremental save cannot \
-             append to: the update is written after a verbatim copy of the file the \
-             editor was opened from, and this editor has no such file. Nothing has \
-             been written. Save a full rewrite instead.",
-        ));
-    }
-
-    if editor.source_path_lossy() {
-        return Err(tagged_err(
-            atoms::unsupported(),
-            "This editor was opened from a path that is not valid UTF-8, which an \
-             incremental save cannot reopen to copy the original file. Nothing has \
-             been written. Save a full rewrite instead, or open the file under a \
-             UTF-8 name.",
+            "This editor has redactions, which a write with garbage_collect: false \
+             does not carry in full: removed form values and annotations could stay \
+             readable in the file. Write with garbage collection instead.",
         ));
     }
 
     Ok(())
 }
 
-// Before `ensure_incremental_has_a_source`, whose message would otherwise call a
-// path-opened editor binary-built: a merge or conversion rebuilds it from bytes.
+// Each linearized page must state its own attributes, and the writer leaves
+// inherited ones on the page tree.
+pub(crate) fn ensure_linearizable(editor: &OpenEditor, options: &SaveOptionsNif) -> NifResult<()> {
+    if options.linearize && has_inherited_page_attributes(editor.source()) {
+        return Err(tagged_err(
+            atoms::unsupported(),
+            "This document keeps page settings, such as the page size, on the page tree \
+             rather than on each page, which cannot be linearized. Nothing has been \
+             written. Save without :linearize.",
+        ));
+    }
+
+    Ok(())
+}
+
+// Upstream keeps the signatures it finds; this covers those it does not.
+pub(crate) fn ensure_save_keeps_signatures(
+    editor: &OpenEditor,
+    options: &SaveOptionsNif,
+) -> NifResult<()> {
+    if options.incremental || editor.signatures_may_go() {
+        return Ok(());
+    }
+
+    let signing = editor.signing();
+    if signing.overlooked && !signing.kept {
+        return Err(tagged_err(
+            atoms::unsupported(),
+            "A full rewrite of this signed document invalidates its signatures. \
+             Nothing has been written. Save with incremental: true to keep them, or \
+             call PdfElixide.Editor.allow_invalidating_signatures/1.",
+        ));
+    }
+
+    Ok(())
+}
+
+// A merge or conversion rebuilds the editor from bytes of its own, so an update
+// would follow those rather than the caller's file.
 pub(crate) fn ensure_incremental_has_no_rebuild(
     editor: &OpenEditor,
     options: &SaveOptionsNif,
@@ -304,11 +243,7 @@ pub(crate) fn ensure_write_keeps_conversion(
     editor: &OpenEditor,
     options: &SaveOptionsNif,
 ) -> NifResult<()> {
-    let Some(level) = editor.pdf_a() else {
-        return Ok(());
-    };
-
-    if options.encryption.is_some() {
+    if editor.pdf_a().is_some() && options.encryption.is_some() {
         return Err(tagged_err(
             atoms::unsupported(),
             "This editor has been converted to PDF/A, which forbids encryption: the \
@@ -317,59 +252,29 @@ pub(crate) fn ensure_write_keeps_conversion(
         ));
     }
 
-    // PDF/A-1 metadata streams must remain unfiltered.
-    if options.compress && !options.incremental && level.part() == PdfAPart::Part1 {
-        return Err(tagged_err(
-            atoms::unsupported(),
-            "This editor has been converted to PDF/A-1, which forbids compressing the \
-             document's XMP metadata: the written file would declare PDF/A-1 and fail \
-             it. Nothing has been written. Write with compress: false.",
-        ));
-    }
-
     Ok(())
 }
 
-// The incremental writer silently omits changes outside field values and /Info.
-pub(crate) fn ensure_edits_survive_save(
-    editor: &OpenEditor,
-    options: &SaveOptionsNif,
-) -> NifResult<()> {
-    if !options.incremental {
+// A signature covers the file's bytes, which a rebuilt editor no longer has.
+pub(crate) fn ensure_signatures_may_go(editor: &OpenEditor, what: &str) -> NifResult<()> {
+    if editor.signatures_may_go() {
         return Ok(());
     }
 
-    let dropped = editor.dropped_by_an_incremental_save();
-    if dropped.is_empty() {
-        return Ok(());
-    }
+    let why = match editor.signing().signed {
+        Some(false) => return Ok(()),
+        Some(true) => "a signed document invalidates its signatures",
+        None => {
+            "a document whose signature fields cannot all be read could invalidate a \
+             signature"
+        }
+    };
 
     Err(tagged_err(
         atoms::unsupported(),
         format!(
-            "This editor holds {}, which an incremental save does not carry: the \
-             update is appended to a verbatim copy of the original file, and only \
-             form field values and document information reach it. Nothing has been \
-             written. Save a full rewrite instead.",
-            spell_out(&dropped)
+            "{what} {why}. Nothing has been changed. Call \
+             PdfElixide.Editor.allow_invalidating_signatures/1 to do it anyway."
         ),
     ))
-}
-
-fn spell_out(categories: &[&str]) -> String {
-    match categories {
-        [] => String::new(),
-        [only] => (*only).to_string(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn spell_out_of_nothing_is_empty() {
-        assert_eq!(spell_out(&[]), "");
-    }
 }

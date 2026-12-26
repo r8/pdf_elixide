@@ -13,8 +13,9 @@ defmodule PdfElixide.Warning do
 
   `PdfElixide.Document.structured_warnings/1` lists document-specific
   conditions and reader-level conditions raised by
-  `PdfElixide.Document.text/2`, `PdfElixide.Document.to_markdown/2` or
-  `PdfElixide.Document.to_html/2` at any arity. The exception is `text` given
+  `PdfElixide.Document.text/2`, `PdfElixide.Document.to_markdown/2`,
+  `PdfElixide.Document.to_html/2` or `PdfElixide.Document.render/2` at any
+  arity. The exception is `text` given
   `:exclude_layers` or `:exclude_inks`, for a page or for the whole document,
   whose reader-level warnings go to the VM-wide feed.
 

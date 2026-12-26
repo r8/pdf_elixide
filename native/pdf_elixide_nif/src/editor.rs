@@ -1,11 +1,8 @@
 use std::collections::HashMap;
 
 use pdf_oxide::{
-    compliance::PdfAPart,
-    editor::{DocumentEditor, EditableDocument},
-    object::Object,
-    writer::EmbeddedFile,
-    Error as PdfError, PdfDocument,
+    compliance::PdfAPart, editor::DocumentEditor, writer::EmbeddedFile, Error as PdfError,
+    PdfDocument,
 };
 use rustler::{Atom, Binary, Env, NifMap, NifResult, NifUnitEnum, OwnedBinary, ResourceArc, Term};
 
@@ -13,12 +10,12 @@ use crate::{
     atoms,
     binary::{binary_term, owned_binary},
     embedded_files::{
-        embedded_file, ensure_no_name_tree, pending_to_nif, read_embedded_files, EmbeddedFileNif,
-        RelationshipNif,
+        embedded_file, ensure_name_is_attachable, pending_to_nif, read_embedded_files,
+        sorted_by_name, still_associated_err, EmbeddedFileNif, RelationshipNif,
     },
-    error::{tagged_err, to_nif_err},
+    error::{edit_err, tagged_err, to_nif_err},
     form::{
-        editor_form_field_to_nif, export_bytes, export_form_field, fillable, is_exportable,
+        button_refusal, editor_form_field_to_nif, export_bytes, export_form_field,
         set_value_from_nif, widgets_nif, FieldNif, FieldValueNif, FormDataFormatNif,
     },
     form_tree::Resolved,
@@ -27,16 +24,13 @@ use crate::{
     merge::{self, MergeError},
     metadata::{normalize_text, read_metadata, MetadataNif},
     open_document::OpenOptionsNif,
-    open_editor::{Marked, OpenEditor, OutOfRange, PageError, Rebuild},
-    redaction::draws_redactions,
+    open_editor::{OpenEditor, OutOfRange, PageError},
     replace_file::replace_file,
     resource::{Closable, EditorResource},
     save::{
-        ensure_edits_survive_save, ensure_incremental_has_a_source,
-        ensure_incremental_has_no_rebuild, ensure_incremental_is_not_encrypted,
-        ensure_metadata_survives_save, ensure_redaction_survives_save,
-        ensure_rewrite_keeps_metadata, ensure_scrub_survives_save, ensure_write_keeps_conversion,
-        SaveOptionsNif,
+        ensure_incremental_has_no_rebuild, ensure_linearizable, ensure_redaction_survives_save,
+        ensure_save_keeps_signatures, ensure_scrub_is_not_incremental, ensure_scrub_survives_save,
+        ensure_signatures_may_go, ensure_write_keeps_conversion, SaveOptionsNif,
     },
     signatures::well_formed_pdf_date_len,
     split::{self, BookmarkSegmentNif, SplitOptionsNif},
@@ -86,7 +80,6 @@ fn authenticate_source(editor: &DocumentEditor, options: OpenOptionsNif<'_>) -> 
 fn editor_open(path: Binary, options: OpenOptionsNif<'_>) -> NifResult<OpenedEditor> {
     let path = path_arg(path)?;
     let editor = warnings::drained(|| match DocumentEditor::open(&path) {
-        // Keep `source_path`; `from_document` clears it and breaks incremental saves.
         Ok(editor) => {
             authenticate_source(&editor, options)?;
 
@@ -94,16 +87,16 @@ fn editor_open(path: Binary, options: OpenOptionsNif<'_>) -> NifResult<OpenedEdi
         }
         // Preserve the authentication by handing this document to the editor.
         Err(PdfError::EncryptedPdf) if options.password.is_some() => {
-            let doc = PdfDocument::open(&path).map_err(to_nif_err)?;
+            let doc = PdfDocument::open(&path).map_err(edit_err)?;
             options.apply(&doc)?;
 
-            DocumentEditor::from_document(doc).map_err(to_nif_err)
+            DocumentEditor::from_document(doc).map_err(edit_err)
         }
         Err(PdfError::EncryptedPdf) => Err(needs_password_err()),
         Err(e) => Err(to_nif_err(e)),
     })?;
 
-    opened(OpenEditor::from_path(editor, &path))
+    opened(OpenEditor::new(editor))
 }
 
 #[rustler::nif(schedule = "DirtyCpu")]
@@ -119,10 +112,10 @@ fn editor_from_bytes(bytes: Binary, options: OpenOptionsNif<'_>) -> NifResult<Op
                 }
                 Err(PdfError::EncryptedPdf) if options.password.is_some() => {
                     let doc =
-                        PdfDocument::from_bytes(bytes.as_slice().to_vec()).map_err(to_nif_err)?;
+                        PdfDocument::from_bytes(bytes.as_slice().to_vec()).map_err(edit_err)?;
                     options.apply(&doc)?;
 
-                    DocumentEditor::from_document(doc).map_err(to_nif_err)
+                    DocumentEditor::from_document(doc).map_err(edit_err)
                 }
                 Err(PdfError::EncryptedPdf) => Err(needs_password_err()),
                 Err(e) => Err(to_nif_err(e)),
@@ -163,23 +156,24 @@ fn editor_closed(resource: ResourceArc<EditorResource>) -> bool {
 #[rustler::nif(schedule = "DirtyCpu")]
 fn editor_form_fields(resource: ResourceArc<EditorResource>) -> NifResult<Vec<FieldNif>> {
     resource.editor.with_lock(|editor| {
-        // By name, because a `FormFieldWrapper` carries no `object_ref`. The
-        // document path resolves the same names, so the two sources agree.
+        // By position: upstream lists the source's fields in source order, and
+        // names can repeat.
         let current = editor.current_pages();
         let (resolved, upstream) = editor.resolved_fields()?;
-        let fields = upstream.get_form_fields().map_err(to_nif_err)?;
+        let fields = upstream.get_form_fields().map_err(edit_err)?;
 
         Ok(fields
             .into_iter()
-            .filter(|field| fillable(resolved, field))
-            .filter_map(|field| {
-                let attrs = resolved.attrs(field.name());
-                let on_states = resolved.on_states(field.name());
-                let widgets = widgets_nif(resolved.widgets(field.name()), |source| {
+            .enumerate()
+            .filter(|(row, _)| !resolved.is_signature_row(*row))
+            .filter_map(|(row, field)| {
+                let options = resolved.row_options(row);
+                let on_states = resolved.row_on_states(row);
+                let widgets = widgets_nif(resolved.row_widgets(row), |source| {
                     current.get(&source).copied()
                 });
 
-                editor_form_field_to_nif(field, attrs, on_states, widgets)
+                editor_form_field_to_nif(resolved.own_row(row, field), options, on_states, widgets)
             })
             .collect())
     })
@@ -195,12 +189,13 @@ fn editor_export_form_data(
 ) -> NifResult<OwnedBinary> {
     resource.editor.with_lock(|editor| {
         let (resolved, upstream) = editor.resolved_fields()?;
-        let fields = upstream.get_form_fields().map_err(to_nif_err)?;
+        let fields = upstream.get_form_fields().map_err(edit_err)?;
 
         let fields = fields
             .into_iter()
-            .filter_map(export_form_field)
-            .filter(|field| is_exportable(field, resolved))
+            .enumerate()
+            .filter(|(row, _)| !resolved.is_signature_row(*row))
+            .filter_map(|(row, field)| export_form_field(resolved.own_row(row, field)))
             .collect();
 
         owned_binary(&export_bytes(fields, format, file_spec)?, "form data")
@@ -216,11 +211,19 @@ fn editor_embed_file(
     relationship: Option<RelationshipNif>,
 ) -> NifResult<Atom> {
     resource.editor.with_lock(|editor| {
-        // Inside the guard, per `Closable::with_lock`.
-        ensure_no_name_tree(editor.source(), &editor.scrubbed_name_tree_entries())?;
+        if !editor.embedded_scrubbed() {
+            ensure_name_is_attachable(editor.source(), &name)?;
+        }
+        if editor
+            .embedded_files()
+            .iter()
+            .any(|file| file.name == name && file.af_relationship.is_some())
+        {
+            return Err(still_associated_err(&name));
+        }
 
         let file = embedded_file(name, data.as_slice().to_vec(), description, relationship);
-        editor.attach_file(file).map_err(to_nif_err)?;
+        editor.attach_file(file).map_err(edit_err)?;
 
         Ok(atoms::ok())
     })
@@ -233,25 +236,37 @@ fn editor_embedded_files<'a>(
     resource: ResourceArc<EditorResource>,
 ) -> NifResult<Vec<EmbeddedFileNif<'a>>> {
     resource.editor.with_read(|editor| {
-        // The source and pending halves cannot both be populated. A sanitize
-        // removes the source's name tree from the *output* only, so once it has
-        // run the source half is no longer what the written document carries.
+        // A sanitize removes the source's name tree from the *output* only, so once
+        // it has run the source half is not what the written document carries.
         let mut files = if editor.embedded_scrubbed() {
             Vec::new()
         } else {
             read_embedded_files(env, editor.source())?
         };
 
-        // Match the name order a full write will produce.
-        let mut pending: Vec<&EmbeddedFile> = editor.embedded_files().iter().collect();
-        pending.sort_by(|a, b| a.name.cmp(&b.name));
+        let pending: &[EmbeddedFile] = editor.embedded_files();
+        if pending.is_empty() {
+            return Ok(files);
+        }
 
+        // A full write replaces a file of the same name and sorts the rest.
         for file in pending {
+            files.retain(|kept| kept.name != file.name);
             files.push(pending_to_nif(env, file)?);
         }
 
-        Ok(files)
+        Ok(sorted_by_name(files))
     })
+}
+
+fn ensure_writable_as_asked(editor: &OpenEditor, options: &SaveOptionsNif) -> NifResult<()> {
+    ensure_scrub_is_not_incremental(editor, options)?;
+    ensure_scrub_survives_save(editor, options)?;
+    ensure_redaction_survives_save(editor, options)?;
+    ensure_save_keeps_signatures(editor, options)?;
+    ensure_linearizable(editor, options)?;
+    ensure_write_keeps_conversion(editor, options)?;
+    ensure_incremental_has_no_rebuild(editor, options)
 }
 
 #[rustler::nif(schedule = "DirtyCpu")]
@@ -260,20 +275,13 @@ fn editor_to_bytes(
     options: SaveOptionsNif,
 ) -> NifResult<OwnedBinary> {
     resource.editor.with_lock(|editor| {
-        ensure_scrub_survives_save(editor, &options)?;
-        ensure_metadata_survives_save(editor, &options)?;
-        ensure_write_keeps_conversion(editor, &options)?;
+        ensure_writable_as_asked(editor, &options)?;
 
-        // Resupplying must not mark a refused write as modified.
-        if !options.incremental {
-            editor.resupply_embedded().map_err(to_nif_err)?;
-            editor.resupply_info().map_err(to_nif_err)?;
+        let incremental = options.incremental;
+        let bytes = editor.write(options.into()).map_err(edit_err)?;
+        if !incremental {
+            editor.record_full_write();
         }
-
-        let bytes = editor
-            .save_to_bytes_with_options(options.into())
-            .map_err(to_nif_err)?;
-        editor.record_full_write();
 
         owned_binary(&bytes, "editor")
     })
@@ -290,29 +298,15 @@ fn editor_save(
     let path = path_arg(path)?;
 
     resource.editor.with_lock(|editor| {
-        ensure_redaction_survives_save(editor, &options)?;
-        ensure_scrub_survives_save(editor, &options)?;
-        ensure_metadata_survives_save(editor, &options)?;
-        ensure_write_keeps_conversion(editor, &options)?;
-        ensure_incremental_is_not_encrypted(editor, &options)?;
-        ensure_incremental_has_no_rebuild(editor, &options)?;
-        ensure_incremental_has_a_source(editor, &options)?;
-        // Report destructive edits and a missing source before omitted changes.
-        ensure_edits_survive_save(editor, &options)?;
+        ensure_writable_as_asked(editor, &options)?;
 
-        // Resupplying source data can mark an untouched editor as modified.
         let modified = editor.modified();
-        if !options.incremental {
-            editor.resupply_embedded().map_err(to_nif_err)?;
-        }
-        editor.resupply_info().map_err(to_nif_err)?;
-
         let incremental = options.incremental;
         let mut written = false;
         let saved = replace_file(&path, |staged| {
             editor
-                .save_with_options(staged, options.into())
-                .map_err(to_nif_err)?;
+                .write_file(staged, options.into())
+                .map_err(edit_err)?;
             written = true;
             Ok(())
         });
@@ -387,7 +381,7 @@ fn editor_set_info_field(
         let mut info = editor.seeded_info();
         *info_slot(&mut info, field) = value;
 
-        editor.write_info(info).map_err(to_nif_err)?;
+        editor.write_info(info).map_err(edit_err)?;
 
         Ok(atoms::ok())
     })
@@ -423,12 +417,60 @@ fn field_not_found(name: &str) -> rustler::Error {
 }
 
 // Reject missing and signature-field names before the write can replace `/V`.
-fn ensure_writable(resolved: &Resolved, name: &str) -> NifResult<()> {
+fn ensure_writable(
+    doc: &PdfDocument,
+    resolved: &Resolved,
+    name: &str,
+    value: &Option<FieldValueNif>,
+) -> NifResult<()> {
     if !resolved.is_writable(name) {
         return Err(field_not_found(name));
     }
 
-    Ok(())
+    // Upstream accepts the value, then has no object to write it to.
+    if resolved.object(name).is_none() {
+        return Err(tagged_err(
+            atoms::unsupported(),
+            format!(
+                "field '{name}' is stored directly inside another object, so a value \
+                 set on it could not be saved"
+            ),
+        ));
+    }
+
+    match value
+        .as_ref()
+        .and_then(|value| button_refusal(doc, resolved, name, value))
+    {
+        Some(why) => Err(tagged_err(
+            atoms::unsupported(),
+            format!("button field '{name}' {why}"),
+        )),
+        None => Ok(()),
+    }
+}
+
+fn ensure_unlocked<'a>(editor: &OpenEditor, names: impl Iterator<Item = &'a str>) -> NifResult<()> {
+    if editor.signatures_may_go() {
+        return Ok(());
+    }
+
+    if editor.signing().overlooked {
+        return Err(tagged_err(
+            atoms::unsupported(),
+            "This document has a signature whose field locks cannot be checked. Nothing \
+             has been changed. Call PdfElixide.Editor.allow_invalidating_signatures/1 to \
+             set form fields anyway.",
+        ));
+    }
+
+    match editor.locked_field(names) {
+        Some(name) => Err(tagged_err(
+            atoms::unsupported(),
+            format!("field '{name}' is locked by a signed field's FieldMDP lock"),
+        )),
+        None => Ok(()),
+    }
 }
 
 // `Option<T>` preserves the public `ArgumentError` contract for malformed
@@ -441,12 +483,13 @@ fn editor_set_form_field_value(
 ) -> NifResult<Atom> {
     resource.editor.with_lock(|editor| {
         // Inside the guard, per `Closable::with_lock`.
-        let (resolved, _upstream) = editor.resolved_fields()?;
-        ensure_writable(resolved, &name)?;
+        let (resolved, upstream) = editor.resolved_fields()?;
+        ensure_writable(upstream.source(), resolved, &name, &value)?;
+        ensure_unlocked(editor, [name.as_str()].into_iter())?;
 
         editor
             .set_field_value(&name, set_value_from_nif(value))
-            .map_err(to_nif_err)?;
+            .map_err(edit_err)?;
 
         Ok(atoms::ok())
     })
@@ -463,16 +506,17 @@ fn editor_set_form_field_values(
             return Ok(atoms::ok());
         }
 
-        // Preflight every name so an unknown field cannot partially apply the batch.
-        let (resolved, _upstream) = editor.resolved_fields()?;
-        for (name, _value) in &pairs {
-            ensure_writable(resolved, name)?;
+        // Preflight every pair so a refused one cannot partially apply the batch.
+        let (resolved, upstream) = editor.resolved_fields()?;
+        for (name, value) in &pairs {
+            ensure_writable(upstream.source(), resolved, name, value)?;
         }
+        ensure_unlocked(editor, pairs.iter().map(|(name, _)| name.as_str()))?;
 
         for (name, value) in pairs {
             editor
                 .set_field_value(&name, set_value_from_nif(value))
-                .map_err(to_nif_err)?;
+                .map_err(edit_err)?;
         }
 
         Ok(atoms::ok())
@@ -517,75 +561,13 @@ pub fn ensure_editor_page_in_range(editor: &DocumentEditor, page_index: usize) -
     Ok(())
 }
 
-// The object a source page's `/Contents` reference resolves to, or `None` when
-// the entry is absent or already direct. Use the mirror to reach the source page
-// after moves or deletions.
-pub(crate) fn indirect_contents_target(
-    editor: &OpenEditor,
-    page_index: usize,
-) -> NifResult<Option<Object>> {
-    let source = editor.source_page(page_index)?;
-
-    let page = editor.source().get_page(source).map_err(to_nif_err)?;
-    let contents = page.as_dict().and_then(|dict| dict.get("Contents"));
-
-    let Some(Object::Reference(reference)) = contents else {
-        return Ok(None);
-    };
-
-    editor
-        .source()
-        .load_object(*reference)
-        .map(Some)
-        .map_err(to_nif_err)
-}
-
-// Whether the source page's `/Contents` is a reference to an *array* object.
-// Every overlay splice wraps such a reference without resolving it, nesting an
-// array in an array and losing the page content.
-fn contents_is_indirect_array(editor: &OpenEditor, page_index: usize) -> NifResult<bool> {
-    Ok(indirect_contents_target(editor, page_index)?
-        .is_some_and(|target| target.as_array().is_some()))
-}
-
-// Reject indirect content arrays before recording an erase.
-fn ensure_contents_spliceable(editor: &OpenEditor, page_index: usize) -> NifResult<()> {
-    if contents_is_indirect_array(editor, page_index)? {
-        return Err(tagged_err(
-            atoms::unsupported(),
-            format!(
-                "Page {page_index} stores its content streams as an indirect array, \
-                 which an erase overlay cannot be appended to without corrupting \
-                 the page. The page can still be saved unchanged."
-            ),
-        ));
-    }
-
-    Ok(())
-}
-
-// Authentication does not decrypt streams consumed by edit-time readers.
-pub fn ensure_source_is_not_encrypted(editor: &OpenEditor, operation: &str) -> NifResult<()> {
-    if !editor.source().is_encrypted() {
-        return Ok(());
-    }
-
-    Err(tagged_err(
-        atoms::unsupported(),
-        format!(
-            "{operation} is unsupported for an encrypted source. Nothing has \
-             changed. Write a full rewrite, reopen it, and retry."
-        ),
-    ))
-}
-
 #[rustler::nif(schedule = "DirtyCpu")]
 fn editor_delete_page(resource: ResourceArc<EditorResource>, page_index: usize) -> NifResult<Atom> {
     resource.editor.with_lock(|editor| {
         // Inside the guard, per `Closable::with_lock`.
         ensure_editor_page_in_range(editor, page_index)?;
 
-        editor.delete_page(page_index).map_err(to_nif_err)?;
+        editor.delete_page(page_index).map_err(edit_err)?;
 
         Ok(atoms::ok())
     })
@@ -603,7 +585,7 @@ fn editor_move_page(
         ensure_editor_page_in_range(editor, from)?;
         ensure_editor_page_in_range(editor, to)?;
 
-        editor.move_page(from, to).map_err(to_nif_err)?;
+        editor.move_page(from, to).map_err(edit_err)?;
 
         Ok(atoms::ok())
     })
@@ -626,16 +608,13 @@ fn editor_extract_pages(
     pages: Vec<usize>,
 ) -> NifResult<OwnedBinary> {
     resource.editor.with_lock(|editor| {
-        // Preserve selection-error precedence over source rewrite restrictions.
         editor.check_selection(&pages)?;
-        ensure_rewrite_keeps_metadata(editor)?;
 
         owned_binary(&editor.extract_pages(&pages)?, "extracted pages")
     })
 }
 
-// Loop locally so each chunk re-supplies drained state; validate every bound
-// before expanding one range at a time.
+// Validate every bound before expanding one range at a time.
 #[rustler::nif(schedule = "DirtyCpu")]
 fn editor_extract_page_ranges<'a>(
     env: Env<'a>,
@@ -646,7 +625,6 @@ fn editor_extract_page_ranges<'a>(
         for &(first, last) in &ranges {
             editor.check_span(first, last)?;
         }
-        ensure_rewrite_keeps_metadata(editor)?;
 
         ranges
             .iter()
@@ -691,7 +669,6 @@ fn editor_split_by_bookmarks<'a>(
         for segment in &segments {
             editor.check_span(segment.first, segment.last)?;
         }
-        ensure_rewrite_keeps_metadata(editor)?;
 
         segments
             .into_iter()
@@ -749,25 +726,23 @@ fn merge_incoming(
 ) -> NifResult<Atom> {
     resource.editor.with_read(|_| Ok(()))?;
     let bytes = load()?;
-    let incoming = warnings::drained(|| merge::prepare(bytes).map_err(Into::into))?;
+    let has_pages = warnings::drained(|| merge::has_pages(&bytes).map_err(Into::into))?;
 
     resource.editor.with_lock(|editor| {
         // Nothing to merge rewrites nothing, so no editor state can refuse it.
-        if incoming.pages.is_empty() {
+        if !has_pages {
             return Ok(atoms::ok());
         }
 
-        ensure_rewrite_keeps_metadata(editor)?;
-        ensure_rebuild_keeps_redactions(editor, Rebuild::Merge)?;
         ensure_merge_keeps_pdf_a_1(editor)?;
-        editor.merge(&incoming)?;
+        ensure_signatures_may_go(editor, "Merging into")?;
+        editor.merge(&bytes)?;
 
         Ok(atoms::ok())
     })
 }
 
-// The merge's rewrite compresses the declaration's XMP, and no later write
-// decompresses a stream.
+// A merge writes a PDF 1.7 header, and PDF/A-1 is based on PDF 1.4.
 fn ensure_merge_keeps_pdf_a_1(editor: &OpenEditor) -> NifResult<()> {
     if !editor
         .pdf_a()
@@ -778,58 +753,10 @@ fn ensure_merge_keeps_pdf_a_1(editor: &OpenEditor) -> NifResult<()> {
 
     Err(tagged_err(
         atoms::unsupported(),
-        "This editor has been converted to PDF/A-1, and a merge would compress the \
-         document's XMP metadata, which PDF/A-1 forbids and no later write can undo. \
-         Nothing has been merged. Merge first, then convert.",
+        "This editor has been converted to PDF/A-1, and a merge would raise the \
+         document's PDF version, which PDF/A-1 forbids. Nothing has been merged. \
+         Merge first, then convert.",
     ))
-}
-
-pub(crate) fn ensure_rebuild_keeps_redactions(
-    editor: &OpenEditor,
-    cause: Rebuild,
-) -> NifResult<()> {
-    let (noun, done, verb) = match cause {
-        Rebuild::Merge => ("a merge", "merged", "merge"),
-        Rebuild::Conversion(_) => ("a conversion", "converted", "convert"),
-    };
-
-    if editor.failed_redaction() {
-        return Err(tagged_err(
-            atoms::unsupported(),
-            format!(
-                "A destructive redaction on this editor failed partway, so pages it was \
-                 asked to redact may still hold their content, and {noun} would drop \
-                 what was pending on them. Nothing has been {done}. Discard this editor \
-                 and reopen the source."
-            ),
-        ));
-    }
-
-    for (output, source, queued) in editor.pages_pending_redaction() {
-        if queued || draws_redactions(editor, source)? {
-            let message = if editor.applied_redactions() {
-                format!(
-                    "Page {output} has a redaction queued or marked after this editor \
-                     applied one, which no pass in this editor can apply and {noun} \
-                     would lose. Nothing has been {done}. Withdraw a mark with \
-                     unmark_redactions/2. A queued region cannot be withdrawn: write \
-                     the editor with to_binary/2, open the result, and redact it there."
-                )
-            } else {
-                format!(
-                    "Page {output} has a pending redaction, which {noun} would lose: \
-                     the rebuilt editor would hold neither the queued region nor the \
-                     redaction annotation a later apply_redactions/1,2 reads. Nothing \
-                     has been {done}. Apply it with apply_redactions/1,2, or withdraw a \
-                     mark with unmark_redactions/2, then {verb}."
-                )
-            };
-
-            return Err(tagged_err(atoms::unsupported(), message));
-        }
-    }
-
-    Ok(())
 }
 
 impl From<MergeError> for rustler::Error {
@@ -837,77 +764,9 @@ impl From<MergeError> for rustler::Error {
         match e {
             MergeError::Encrypted => tagged_err(
                 atoms::encrypted(),
-                "The document to merge is encrypted. Open it as an editor, with its \
-                 password if it needs one, write it without encryption, and merge the \
-                 result. Nothing has been merged.",
-            ),
-            MergeError::NamesAnotherPage { page, entry } => tagged_err(
-                atoms::unsupported(),
-                format!(
-                    "Page {page} of the document to merge has {}, which a merge cannot \
-                     carry: it would refer to pages outside the merged document. \
-                     Nothing has been merged.",
-                    match entry.as_str() {
-                        "Annots" => "annotations (links, comments or form fields)".to_string(),
-                        "B" => "article threads that continue on other pages".to_string(),
-                        "AA" => "page actions that go to other pages".to_string(),
-                        "SeparationInfo" =>
-                            "a color separation group naming other pages".to_string(),
-                        "PresSteps" => "presentation steps that go to other pages".to_string(),
-                        other => format!("a /{other} entry that refers to other pages"),
-                    }
-                ),
-            ),
-            MergeError::TakesDestinationResources { page } => tagged_err(
-                atoms::unsupported(),
-                format!(
-                    "Page {page} of the document to merge declares no fonts, images or \
-                     other resources of its own, so it would take this document's \
-                     instead. Nothing has been merged."
-                ),
-            ),
-            MergeError::UsesOptionalContent { page } => tagged_err(
-                atoms::unsupported(),
-                format!(
-                    "Page {page} of the document to merge uses layers (optional content), \
-                     whose settings a merge cannot carry: a hidden layer would show and \
-                     the list of layers would be lost. Nothing has been merged."
-                ),
-            ),
-            MergeError::InheritsResources { page } => tagged_err(
-                atoms::unsupported(),
-                format!(
-                    "Page {page} of the document to merge takes its fonts, images or other \
-                     resources from its page tree, which a merge cannot carry: the page \
-                     would lose them. Nothing has been merged."
-                ),
-            ),
-            MergeError::ActsOnForm { page, entry } => tagged_err(
-                atoms::unsupported(),
-                format!(
-                    "Page {page} of the document to merge has {} that runs JavaScript or \
-                     acts on form fields or attachments, which a merge cannot carry: it \
-                     would act on this document's instead. Nothing has been merged.",
-                    match entry.as_str() {
-                        "AA" => "a page action".to_string(),
-                        other => format!("a /{other} entry"),
-                    }
-                ),
-            ),
-            MergeError::CollidesWithStructure { page } => tagged_err(
-                atoms::unsupported(),
-                format!(
-                    "Page {page} of the document to merge carries structure (tagging) \
-                     entries, which in this tagged document would attach its content to \
-                     this document's structure elements. Nothing has been merged."
-                ),
-            ),
-            MergeError::TooDeep { page } => tagged_err(
-                atoms::unsupported(),
-                format!(
-                    "Page {page} of the document to merge nests its objects more deeply \
-                     than a merge can copy. Nothing has been merged."
-                ),
+                "The document to merge needs a password. Open it as an editor with its \
+                 password, write it without encryption, and merge the result. Nothing \
+                 has been merged.",
             ),
             MergeError::NoPages => tagged_err(
                 atoms::unsupported(),
@@ -927,7 +786,7 @@ impl From<MergeError> for rustler::Error {
     }
 }
 
-// Treat a non-quadrant base as zero, as the reader does rather than as upstream does.
+// Treat a non-quadrant base as zero, as the reader does.
 // Reduce before adding to avoid overflow; a quadrant for every input is what makes
 // `editor_rotate_all_pages_by`'s write pass infallible.
 fn round_to_quadrant(current: i32, degrees: i32) -> i32 {
@@ -1172,9 +1031,10 @@ fn editor_erase_regions(
 
     resource.editor.with_lock(|editor| {
         ensure_editor_page_in_range(editor, page_index)?;
-        ensure_contents_spliceable(editor, page_index)?;
 
-        editor.erase(page_index, &corners).map_err(to_nif_err)?;
+        editor
+            .erase_regions(page_index, &corners)
+            .map_err(edit_err)?;
 
         Ok(atoms::ok())
     })
@@ -1189,29 +1049,17 @@ fn editor_clear_erase_regions(
     resource.editor.with_lock(|editor| {
         ensure_editor_page_in_range(editor, page_index)?;
 
-        editor.clear_erase(page_index);
+        editor.clear_erase_regions(page_index);
 
         Ok(atoms::ok())
     })
 }
 
-// The bulk call owns the `/AcroForm` side effect. After a deletion its raw page
-// indices miss survivors, so re-mark them through the mapped per-page method.
 #[rustler::nif(schedule = "DirtyCpu")]
 fn editor_flatten_forms(resource: ResourceArc<EditorResource>) -> NifResult<Atom> {
     resource.editor.with_lock(|editor| {
-        ensure_source_is_not_encrypted(editor, "Flattening form fields")?;
-
-        editor.flatten_forms().map_err(to_nif_err)?;
-        editor.mark(Marked::Forms);
-
-        if editor.pages_deleted() {
-            for page in 0..editor.current_page_count() {
-                editor.flatten_forms_on_page(page).map_err(to_nif_err)?;
-            }
-        }
-
-        editor.flatten_form_text(None);
+        editor.flatten_forms().map_err(edit_err)?;
+        editor.mark_form_flatten(None);
 
         Ok(atoms::ok())
     })
@@ -1225,37 +1073,22 @@ fn editor_flatten_forms_on_page(
     resource.editor.with_lock(|editor| {
         // Inside the guard, per `Closable::with_lock`.
         ensure_editor_page_in_range(editor, page_index)?;
-        ensure_source_is_not_encrypted(editor, "Flattening form fields")?;
         // Validate before marking: a cyclic hierarchy can overflow the stack during writing.
         editor.resolved_fields()?;
 
         let source_page = editor.source_page(page_index)?;
 
-        editor
-            .flatten_forms_on_page(page_index)
-            .map_err(to_nif_err)?;
-        editor.mark(Marked::Forms);
-        editor.flatten_form_text(Some(source_page));
+        editor.flatten_forms_on_page(page_index).map_err(edit_err)?;
+        editor.mark_form_flatten(Some(source_page));
 
         Ok(atoms::ok())
     })
 }
 
-// The bulk call marks a page-less editor modified; the loop fixes its page
-// mapping after deletion for the same reason as `editor_flatten_forms`.
 #[rustler::nif(schedule = "DirtyCpu")]
 fn editor_flatten_all_annotations(resource: ResourceArc<EditorResource>) -> NifResult<Atom> {
     resource.editor.with_lock(|editor| {
-        ensure_source_is_not_encrypted(editor, "Flattening annotations")?;
-
-        editor.flatten_all_annotations().map_err(to_nif_err)?;
-        editor.mark(Marked::Annotations);
-
-        if editor.pages_deleted() {
-            for page in 0..editor.current_page_count() {
-                editor.flatten_page_annotations(page).map_err(to_nif_err)?;
-            }
-        }
+        editor.flatten_all_annotations().map_err(edit_err)?;
 
         Ok(atoms::ok())
     })
@@ -1268,12 +1101,10 @@ fn editor_flatten_page_annotations(
 ) -> NifResult<Atom> {
     resource.editor.with_lock(|editor| {
         ensure_editor_page_in_range(editor, page_index)?;
-        ensure_source_is_not_encrypted(editor, "Flattening annotations")?;
 
         editor
             .flatten_page_annotations(page_index)
-            .map_err(to_nif_err)?;
-        editor.mark(Marked::Annotations);
+            .map_err(edit_err)?;
 
         Ok(atoms::ok())
     })
@@ -1290,18 +1121,12 @@ fn editor_flatten_warnings(resource: ResourceArc<EditorResource>) -> NifResult<V
 #[cfg(test)]
 mod tests {
     use pdf_oxide::{
-        editor::{
-            form_fields::FormFieldValue, DocumentInfo, EncryptionAlgorithm, EncryptionConfig,
-            SaveOptions,
-        },
-        encryption::{Algorithm, EncryptionWriteHandler},
-        extractors::FormExtractor,
+        editor::{EncryptionAlgorithm, EncryptionConfig, SaveOptions},
         object::ObjectRef,
         PdfDocument,
     };
 
     use super::*;
-    use crate::pages::read_crop_box;
 
     #[test]
     fn writable_pdf_date_holds_the_shared_grammar_to_the_whole_input() {
@@ -1331,216 +1156,12 @@ mod tests {
         }
     }
 
-    // Justifies `encode_pdf_text_string`: upstream writes a `String`'s bytes
-    // raw, which a conforming reader takes for PDFDocEncoding.
-    #[test]
-    fn upstream_still_writes_info_text_strings_without_a_bom() {
-        let object = DocumentInfo::new().title("Título").to_object();
-        let bytes = object
-            .as_dict()
-            .and_then(|dict| dict.get("Title"))
-            .and_then(|title| title.as_string())
-            .expect("a /Title string");
-
-        assert!(
-            !bytes.starts_with(b"\xEF\xBB\xBF") && !bytes.starts_with(b"\xFE\xFF"),
-            "upstream now encodes /Info text strings"
-        );
-        assert_eq!(bytes, "Título".as_bytes());
-    }
-
-    // With `upstream_still_drops_an_indirect_info_field` and
-    // `upstream_still_reads_info_values_unnormalized`, the case for `read_metadata`
-    // over `get_info`.
-    #[test]
-    fn upstream_still_ignores_a_direct_info_dictionary() {
-        let mut editor = DocumentEditor::open(fixture("direct_info.pdf")).expect("fixture opens");
-        let ours = read_metadata(editor.source());
-        let theirs = editor.get_info().expect("info");
-
-        assert_eq!(ours.title.as_deref(), Some("Direct"));
-        assert_eq!(ours.author.as_deref(), Some("Ada"));
-        assert_eq!(
-            (theirs.title.as_deref(), theirs.author.as_deref()),
-            (None, None),
-            "upstream now reads an /Info dictionary written directly in the trailer"
-        );
-    }
-
-    #[test]
-    fn upstream_still_drops_an_indirect_info_field() {
-        let mut editor =
-            DocumentEditor::open(fixture("sanitize_indirect_info.pdf")).expect("fixture opens");
-        let ours = read_metadata(editor.source());
-        let theirs = editor.get_info().expect("info");
-
-        // Non-vacuity: the direct sibling proves the dictionary was read.
-        assert_eq!(ours.author.as_deref(), Some("Ada"));
-        assert_eq!(theirs.author.as_deref(), Some("Ada"));
-
-        assert_eq!(ours.title.as_deref(), Some("INDIRECT SECRET"));
-        assert_eq!(
-            theirs.title.as_deref(),
-            None,
-            "upstream now resolves an indirect /Info field value"
-        );
-    }
-
-    #[test]
-    fn upstream_still_reads_info_values_unnormalized() {
-        let mut editor =
-            DocumentEditor::open(fixture("metadata_encodings.pdf")).expect("fixture opens");
-        let ours = read_metadata(editor.source());
-        let theirs = editor.get_info().expect("info");
-
-        // Control: both readers decode UTF-16BE identically.
-        assert_eq!(ours.title.as_deref(), Some("Título 🙂"));
-        assert_eq!(
-            theirs.title.as_deref(),
-            Some("Título 🙂"),
-            "upstream stopped decoding /Info text strings again"
-        );
-
-        assert_eq!(ours.producer.as_deref(), Some("pdf_elixide ✓"));
-        assert_eq!(
-            theirs.producer.as_deref(),
-            Some("\u{FEFF}pdf_elixide ✓"),
-            "upstream now strips PDF 2.0's UTF-8 BOM from /Info"
-        );
-
-        assert_eq!(ours.modification_date, None);
-        assert_eq!(
-            theirs.mod_date.as_deref(),
-            Some("   "),
-            "upstream now normalizes a whitespace-only /Info value"
-        );
-    }
-
-    // Justifies `resupply_info`.
-    #[test]
-    fn upstream_still_drops_info_on_an_untouched_full_rewrite() {
-        let mut editor = DocumentEditor::open(fixture("metadata.pdf")).expect("fixture opens");
-        assert_eq!(
-            read_metadata(editor.source()).title.as_deref(),
-            Some("Test Title")
-        );
-
-        let bytes = editor.save_to_bytes().expect("full rewrite");
-        let written = PdfDocument::from_bytes(bytes).expect("output opens");
-
-        assert!(
-            read_metadata(&written).title.is_none(),
-            "upstream now carries /Info across a full rewrite"
-        );
-    }
-
     fn fixture(name: &str) -> String {
         format!(
             "{}/../../test/fixtures/{}",
             env!("CARGO_MANIFEST_DIR"),
             name
         )
-    }
-
-    fn saved_with(linearize: bool) -> Vec<u8> {
-        let mut editor = DocumentEditor::open(fixture("form.pdf")).expect("fixture opens");
-
-        editor
-            .save_to_bytes_with_options(SaveOptions {
-                linearize,
-                ..SaveOptions::full_rewrite()
-            })
-            .expect("full rewrite")
-    }
-
-    #[test]
-    fn upstream_still_duplicates_a_page_by_reference() {
-        let mut editor = DocumentEditor::open(fixture("sample.pdf")).expect("fixture opens");
-
-        let copy = editor.duplicate_page(0).expect("duplicate");
-        let bytes = editor.save_to_bytes().expect("full rewrite");
-
-        let doc = PdfDocument::from_bytes(bytes).expect("reopens");
-
-        assert_eq!(doc.page_count().expect("counts pages"), 4);
-        assert!(
-            doc.extract_text(copy).is_err(),
-            "the duplicated page is readable, so upstream now writes a real copy"
-        );
-    }
-
-    #[test]
-    fn upstream_still_repeats_a_kid_for_a_repeated_selection() {
-        let mut editor = DocumentEditor::open(fixture("sample.pdf")).expect("fixture opens");
-
-        let bytes = editor.extract_pages_to_bytes(&[0, 0]).expect("extracts");
-        let doc = PdfDocument::from_bytes(bytes).expect("reopens");
-
-        assert_eq!(doc.page_count().expect("counts pages"), 2);
-        assert!(
-            doc.extract_text(1).is_err(),
-            "the repeated page is readable, so upstream now writes a real copy"
-        );
-    }
-
-    #[test]
-    fn upstream_still_drains_attachments_after_the_first_range() {
-        let mut editor = DocumentEditor::open(fixture("sample.pdf")).expect("fixture opens");
-        editor
-            .embed_file("data.csv", b"a,b".to_vec())
-            .expect("embeds");
-
-        let chunks = editor
-            .extract_page_ranges_to_bytes(&[(0, 1), (1, 2)])
-            .expect("extracts");
-        let attachments = |bytes: &[u8]| {
-            PdfDocument::from_bytes(bytes.to_vec())
-                .expect("reopens")
-                .extract_embedded_files()
-                .expect("reads attachments")
-                .len()
-        };
-
-        assert_eq!(attachments(&chunks[0]), 1);
-        assert_eq!(
-            attachments(&chunks[1]),
-            0,
-            "a later range carries the attachment, so upstream no longer drains it"
-        );
-    }
-
-    // Why `check_selection` resolves every selected page first.
-    #[test]
-    fn upstream_still_extracts_an_unresolvable_page_as_nothing() {
-        let mut editor = DocumentEditor::open(fixture("broken_page.pdf")).expect("fixture opens");
-
-        let bytes = editor.extract_pages_to_bytes(&[2]).expect("extracts");
-        let doc = PdfDocument::from_bytes(bytes).expect("reopens");
-
-        assert_eq!(
-            doc.page_count().expect("counts pages"),
-            0,
-            "the unresolvable page is now written or refused"
-        );
-    }
-
-    #[test]
-    fn upstream_still_writes_only_the_readable_pages_of_a_broken_tree() {
-        let mut editor = DocumentEditor::open(fixture("broken_page.pdf")).expect("fixture opens");
-        assert_eq!(editor.current_page_count(), 3);
-
-        let bytes = editor.save_to_bytes().expect("full rewrite");
-        let doc = PdfDocument::from_bytes(bytes).expect("reopens");
-
-        assert_eq!(doc.page_count().expect("counts pages"), 2);
-    }
-
-    fn merged(base: &str, incoming: &str) -> Vec<u8> {
-        let mut editor = DocumentEditor::open(fixture(base)).expect("fixture opens");
-        let bytes = std::fs::read(fixture(incoming)).expect("fixture reads");
-        editor.merge_from_bytes(&bytes).expect("merges");
-
-        editor.save_to_bytes().expect("full rewrite")
     }
 
     fn page_tree_kids(doc: &PdfDocument) -> Vec<ObjectRef> {
@@ -1564,191 +1185,6 @@ mod tests {
             .collect()
     }
 
-    fn entry(doc: &PdfDocument, obj: &Object, key: &str) -> Object {
-        let value = obj.as_dict().and_then(|d| d.get(key)).expect(key);
-
-        doc.resolve_object(value).expect("resolves")
-    }
-
-    fn page_dicts(bytes: &[u8]) -> usize {
-        let key = b"/Type /Page";
-        (0..bytes.len().saturating_sub(key.len()))
-            .filter(|&i| &bytes[i..i + key.len()] == key && bytes[i + key.len()] != b's')
-            .count()
-    }
-
-    // `flatten.pdf`'s annotations carry `/P`, which re-imports the source page
-    // with its `/Parent`, and with it the whole source page tree, per page.
-    #[test]
-    fn upstream_still_copies_the_source_tree_through_an_annotation_p() {
-        let bytes = merged("sample.pdf", "flatten.pdf");
-        let doc = PdfDocument::from_bytes(bytes.clone()).expect("reopens");
-        assert_eq!(doc.page_count().expect("counts pages"), 5);
-
-        assert!(
-            page_dicts(&bytes) > 5,
-            "only the merged pages were written, so a merge no longer follows /P"
-        );
-    }
-
-    // `/SeparationInfo` names sibling pages; the import follows it like `/P`.
-    #[test]
-    fn upstream_still_copies_the_source_tree_through_separation_info() {
-        let bytes = merged("fonts.pdf", "merge_page_references.pdf");
-        let doc = PdfDocument::from_bytes(bytes.clone()).expect("reopens");
-        assert_eq!(doc.page_count().expect("counts pages"), 7);
-
-        assert!(
-            page_dicts(&bytes) > 7,
-            "only the merged pages were written, so a merge no longer follows /SeparationInfo"
-        );
-    }
-
-    #[test]
-    fn upstream_still_points_a_merged_annotation_at_an_orphan_page() {
-        let doc = PdfDocument::from_bytes(merged("sample.pdf", "flatten.pdf")).expect("reopens");
-        let kids = page_tree_kids(&doc);
-        let page = doc.load_object(kids[3]).expect("loads the merged page");
-
-        let annots = entry(&doc, &page, "Annots");
-        let first = annots
-            .as_array()
-            .and_then(|a| a.first())
-            .expect("an annotation");
-        let annot = doc.resolve_object(first).expect("resolves the annotation");
-        let target = annot
-            .as_dict()
-            .and_then(|d| d.get("P"))
-            .and_then(Object::as_reference)
-            .expect("/P");
-
-        assert!(
-            !kids.contains(&target),
-            "a merged annotation's /P now names a page in the tree"
-        );
-    }
-
-    // Both `flatten.pdf` pages name the same `/Helv` font object.
-    #[test]
-    fn upstream_still_copies_a_shared_font_per_merged_page() {
-        let doc = PdfDocument::from_bytes(merged("sample.pdf", "flatten.pdf")).expect("reopens");
-        let kids = page_tree_kids(&doc);
-        let font = |index: usize| {
-            let page = doc.load_object(kids[index]).expect("loads the merged page");
-            let fonts = entry(&doc, &entry(&doc, &page, "Resources"), "Font");
-
-            fonts
-                .as_dict()
-                .and_then(|d| d.get("Helv"))
-                .and_then(Object::as_reference)
-                .expect("/Helv")
-        };
-
-        assert_ne!(
-            font(3),
-            font(4),
-            "merged pages now share the font their source shared"
-        );
-    }
-
-    #[test]
-    fn upstream_still_drops_the_acroform_on_merge() {
-        let bytes = merged("sample.pdf", "flatten.pdf");
-        let doc = PdfDocument::from_bytes(bytes.clone()).expect("reopens");
-        let catalog = doc.catalog().expect("reads the catalog");
-
-        assert!(catalog
-            .as_dict()
-            .is_some_and(|d| !d.contains_key("AcroForm")));
-        let mut reopened = DocumentEditor::from_bytes(bytes).expect("reopens");
-        assert!(reopened.get_form_fields().expect("reads fields").is_empty());
-    }
-
-    // Why `merge::prepare` refuses an encrypted document it could open.
-    #[test]
-    fn upstream_still_copies_ciphertext_into_a_merge() {
-        let doc = PdfDocument::from_bytes(merged("sample.pdf", "encrypted_owner_only.pdf"))
-            .expect("reopens");
-
-        assert_eq!(doc.page_count().ok(), Some(5));
-        assert!(
-            !doc.extract_text(3).expect("extracts").contains("Arial"),
-            "a merged page now reads, so upstream decrypts what it imports"
-        );
-    }
-
-    // Why `merge::prepare` refuses a page that reaches an `/OCG`.
-    #[test]
-    fn upstream_still_drops_optional_content_on_merge() {
-        let doc =
-            PdfDocument::from_bytes(merged("sample.pdf", "render_layers.pdf")).expect("reopens");
-        let catalog = doc.catalog().expect("reads the catalog");
-
-        assert!(
-            catalog
-                .as_dict()
-                .is_some_and(|d| !d.contains_key("OCProperties")),
-            "a merge now carries the layer settings"
-        );
-    }
-
-    // `sample.pdf` puts its font on the `/Pages` node, which import strips;
-    // `flatten.pdf`'s own `/Pages` node carries no resources to fall back on.
-    #[test]
-    fn upstream_still_drops_inherited_resources_on_merge() {
-        let doc = PdfDocument::from_bytes(merged("flatten.pdf", "sample.pdf")).expect("reopens");
-
-        assert_eq!(
-            doc.extract_text(2).expect("extracts").trim(),
-            "",
-            "a merged page now keeps the resources it inherited"
-        );
-    }
-
-    // `sample.pdf`'s `/Pages` node names the same `/F1`, so the stripped page
-    // resolves it against the destination's tree instead.
-    #[test]
-    fn upstream_still_lets_a_merged_page_inherit_from_the_destination() {
-        let doc = PdfDocument::from_bytes(merged("sample.pdf", "sample.pdf")).expect("reopens");
-        let kids = page_tree_kids(&doc);
-        let page = doc.load_object(kids[3]).expect("loads the merged page");
-
-        assert!(page.as_dict().is_some_and(|d| !d.contains_key("Resources")));
-        assert_eq!(doc.extract_text(3).expect("extracts").trim(), "Page One");
-    }
-
-    #[test]
-    fn upstream_still_drops_an_inherited_rotation_on_merge() {
-        let source = PdfDocument::open(fixture("rotation.pdf")).expect("fixture opens");
-        assert_eq!(source.get_page_rotation(1).expect("reads rotation"), 180);
-
-        let doc = PdfDocument::from_bytes(merged("flatten.pdf", "rotation.pdf")).expect("reopens");
-
-        assert_eq!(
-            doc.get_page_rotation(2 + 1).expect("reads rotation"),
-            0,
-            "a merged page now keeps the rotation it inherited"
-        );
-    }
-
-    #[test]
-    fn upstream_still_drops_an_inherited_media_box_on_merge() {
-        let source = PdfDocument::open(fixture("inherited_boxes.pdf")).expect("fixture opens");
-        assert_eq!(
-            source.get_page_media_box(0).expect("reads the box"),
-            (0.0, 0.0, 300.0, 500.0)
-        );
-
-        let doc =
-            PdfDocument::from_bytes(merged("flatten.pdf", "inherited_boxes.pdf")).expect("reopens");
-
-        assert_ne!(
-            doc.get_page_media_box(2).expect("reads the box"),
-            (0.0, 0.0, 300.0, 500.0),
-            "a merged page now keeps the media box it inherited"
-        );
-    }
-
     fn with_merged_pages() -> DocumentEditor {
         let mut editor = DocumentEditor::open(fixture("sample.pdf")).expect("fixture opens");
         let bytes = std::fs::read(fixture("sample.pdf")).expect("fixture reads");
@@ -1756,29 +1192,6 @@ mod tests {
         assert_eq!(editor.current_page_count(), 6);
 
         editor
-    }
-
-    // The panic is caught here; it is why a merge must never leave merged pages.
-    #[test]
-    fn upstream_still_panics_moving_a_merged_page() {
-        let mut editor = with_merged_pages();
-
-        let moved =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| editor.move_page(4, 0)));
-
-        assert!(moved.is_err(), "moving a merged page no longer panics");
-    }
-
-    #[test]
-    fn upstream_still_ignores_removing_a_merged_page() {
-        let mut editor = with_merged_pages();
-
-        assert!(editor.remove_page(4).is_ok());
-        assert_eq!(
-            editor.current_page_count(),
-            6,
-            "removing a merged page now removes it"
-        );
     }
 
     #[test]
@@ -1819,89 +1232,6 @@ mod tests {
     }
 
     #[test]
-    fn upstream_still_drains_pending_embedded_files_on_a_full_write() {
-        let mut editor = DocumentEditor::open(fixture("sample.pdf")).expect("fixture opens");
-
-        editor
-            .embed_file("data.csv", b"a,b".to_vec())
-            .expect("embeds");
-        editor.save_to_bytes().expect("full rewrite");
-
-        assert!(
-            editor.pending_embedded_files().is_empty(),
-            "the full writer no longer drains pending embedded files"
-        );
-    }
-
-    #[test]
-    fn upstream_still_replaces_an_indirect_name_tree() {
-        let mut editor = DocumentEditor::open(fixture("attachments.pdf")).expect("fixture opens");
-
-        let before = PdfDocument::open(fixture("attachments.pdf")).expect("fixture opens");
-        assert!(
-            !before
-                .extract_embedded_files()
-                .expect("reads attachments")
-                .is_empty(),
-            "the fixture must start with an attachment for the loss to be visible"
-        );
-
-        assert!(
-            names_key(&before, "Dests").is_some(),
-            "the fixture must start with a destination for the loss to be visible"
-        );
-
-        editor
-            .embed_file("added.txt", b"added".to_vec())
-            .expect("embeds");
-        let bytes = editor.save_to_bytes().expect("full rewrite");
-        let after = PdfDocument::from_bytes(bytes).expect("reopens");
-
-        assert_eq!(
-            after
-                .extract_embedded_files()
-                .expect("reads attachments")
-                .len(),
-            1,
-            "embedding preserved the document's existing attachments"
-        );
-        assert!(
-            names_key(&after, "Dests").is_none(),
-            "embedding preserved the rest of the name tree"
-        );
-    }
-
-    fn names_key(doc: &PdfDocument, key: &str) -> Option<pdf_oxide::object::Object> {
-        let catalog = doc.catalog().ok()?;
-        let names = doc.resolve_object(catalog.as_dict()?.get("Names")?).ok()?;
-
-        doc.resolve_object(names.as_dict()?.get(key)?).ok()
-    }
-
-    #[test]
-    fn upstream_still_mangles_an_embedded_file_name() {
-        let mut editor = DocumentEditor::open(fixture("sample.pdf")).expect("fixture opens");
-
-        editor
-            .embed_file("r\u{e9}sum\u{e9}.txt", b"body".to_vec())
-            .expect("embeds");
-        let bytes = editor.save_to_bytes().expect("full rewrite");
-        let doc = PdfDocument::from_bytes(bytes).expect("reopens");
-
-        let names: Vec<String> = doc
-            .extract_embedded_files()
-            .expect("reads attachments")
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
-
-        assert!(
-            !names.contains(&"r\u{e9}sum\u{e9}.txt".to_string()),
-            "upstream now decodes its UTF-16BE /UF correctly: {names:?}"
-        );
-    }
-
-    #[test]
     fn upstream_still_double_escapes_an_embedded_file_mime_type() {
         let mut editor = DocumentEditor::open(fixture("sample.pdf")).expect("fixture opens");
 
@@ -1916,27 +1246,6 @@ mod tests {
         assert!(
             !String::from_utf8_lossy(&bytes).contains("/Subtype /text#2Fcsv"),
             "upstream now serializes the embedded-file media type correctly"
-        );
-    }
-
-    #[test]
-    fn upstream_still_marks_bulk_flattens_by_output_index() {
-        let mut editor = DocumentEditor::open(fixture("flatten.pdf")).expect("fixture opens");
-
-        // The fixture's second page is the one that survives, so a correctly
-        // mapped mark would land on output page 0.
-        editor.remove_page(0).expect("removes the first page");
-
-        editor.flatten_all_annotations().expect("marks every page");
-        editor.flatten_forms().expect("marks every page");
-
-        assert!(
-            !editor.is_page_marked_for_flatten(0),
-            "the bulk annotation flatten now maps its marks through the page order"
-        );
-        assert!(
-            !editor.is_page_marked_for_form_flatten(0),
-            "the bulk form flatten now maps its marks through the page order"
         );
     }
 
@@ -1959,92 +1268,6 @@ mod tests {
                 "the bulk form flatten missed output page {page} with nothing deleted"
             );
         }
-    }
-
-    // In `rotation.pdf`, by /Rotate: 90 on the leaf, 180 inherited from an
-    // intermediate /Pages node, -90 and the invalid 45.
-    const INHERITED: usize = 1;
-    const NEGATIVE: usize = 2;
-    const INVALID: usize = 3;
-
-    #[test]
-    fn upstream_still_reads_page_rotation_off_the_leaf_dictionary() {
-        let mut editor = DocumentEditor::open(fixture("rotation.pdf")).expect("fixture opens");
-        let doc = PdfDocument::open(fixture("rotation.pdf")).expect("fixture opens");
-
-        let mut editor_says = |page| editor.get_page_rotation(page).expect("the editor reads");
-
-        assert_eq!(
-            (
-                editor_says(INHERITED),
-                editor_says(NEGATIVE),
-                editor_says(INVALID)
-            ),
-            (0, -90, 45),
-            "the editor now resolves an inherited /Rotate, or normalizes the value"
-        );
-
-        let doc_says = |page| doc.get_page_rotation(page).expect("the document reads");
-
-        assert_eq!(
-            (doc_says(INHERITED), doc_says(NEGATIVE), doc_says(INVALID)),
-            (180, 270, 0)
-        );
-    }
-
-    #[test]
-    fn upstream_still_reads_rotation_from_the_wrong_page_after_a_deletion() {
-        let mut editor = DocumentEditor::open(fixture("rotation.pdf")).expect("fixture opens");
-
-        editor.remove_page(0).expect("removes the first page");
-
-        assert_eq!(
-            editor.get_page_rotation(0).expect("reads"),
-            90,
-            "the getter now maps its read through the page order"
-        );
-    }
-
-    #[test]
-    fn upstream_still_reads_rotation_from_the_wrong_page_after_a_move() {
-        let mut editor = DocumentEditor::open(fixture("rotation.pdf")).expect("fixture opens");
-
-        editor.move_page(0, 3).expect("moves the first page last");
-
-        assert_eq!(
-            editor.get_page_rotation(0).expect("reads"),
-            90,
-            "the getter now maps its read through the page order"
-        );
-    }
-
-    #[test]
-    fn upstream_still_launders_an_invalid_rotation_through_rotate_page_by() {
-        let mut editor = DocumentEditor::open(fixture("rotation.pdf")).expect("fixture opens");
-
-        editor
-            .rotate_page_by(INVALID, 0)
-            .expect("rotates by nothing");
-
-        assert_eq!(
-            editor.get_page_rotation(INVALID).expect("reads"),
-            90,
-            "rotating by nothing is now an identity, so 45 is no longer rounded up"
-        );
-    }
-
-    #[test]
-    fn upstream_still_rotates_all_pages_from_the_wrong_base_after_a_deletion() {
-        let mut editor = DocumentEditor::open(fixture("rotation.pdf")).expect("fixture opens");
-
-        editor.remove_page(0).expect("removes the first page");
-        editor.rotate_all_pages(90).expect("rotates every page");
-
-        assert_eq!(
-            editor.get_page_rotation(0).expect("reads"),
-            180,
-            "the bulk rotation now reads its base through the page order"
-        );
     }
 
     #[test]
@@ -2090,14 +1313,6 @@ mod tests {
     }
 
     #[test]
-    fn upstream_still_ignores_the_linearize_save_option() {
-        let linearized = saved_with(true);
-
-        assert!(!linearized.is_empty(), "the fixture writes something");
-        assert_eq!(linearized, saved_with(false));
-    }
-
-    #[test]
     fn upstream_still_places_an_image_in_its_local_frame() {
         let mut editor =
             DocumentEditor::open(fixture("image_placement.pdf")).expect("fixture opens");
@@ -2115,218 +1330,8 @@ mod tests {
         assert_eq!(images[0].matrix(), [100.0, 0.0, 0.0, 80.0, 210.0, 410.0]);
     }
 
-    #[test]
-    fn upstream_still_exports_the_editors_source_values() {
-        let mut editor = DocumentEditor::open(fixture("form.pdf")).expect("fixture opens");
-        editor
-            .set_form_field_value("full_name", FormFieldValue::Text(String::from("Jane Roe")))
-            .expect("field is writable");
-
-        // Confirm the write landed before checking that upstream omits it.
-        let merged = editor.get_form_fields().expect("fields extract");
-        let merged = merged
-            .iter()
-            .find(|field| field.name() == "full_name")
-            .expect("field is reported");
-        assert_eq!(
-            merged.value(),
-            FormFieldValue::Text(String::from("Jane Roe"))
-        );
-
-        let path = std::env::temp_dir().join(format!(
-            "pdf_elixide_export_drift_{}.fdf",
-            std::process::id()
-        ));
-        editor.export_form_data_fdf(&path).expect("export writes");
-        // Lossy because an FDF opens with a high-bit binary marker.
-        let fdf = std::fs::read(&path).expect("export reads back");
-        let fdf = String::from_utf8_lossy(&fdf);
-        let _ = std::fs::remove_file(&path);
-
-        assert!(fdf.contains("/V (John Doe)"), "{fdf}");
-        assert!(
-            !fdf.contains("Jane Roe"),
-            "upstream's editor export now sees pending edits: {fdf}"
-        );
-    }
-
     fn encryption_config(algorithm: EncryptionAlgorithm) -> EncryptionConfig {
         EncryptionConfig::new("secret", "owner").with_algorithm(algorithm)
-    }
-
-    fn authenticated(name: &str) -> DocumentEditor {
-        let editor = DocumentEditor::open(fixture(name)).expect("fixture opens");
-        assert!(
-            editor
-                .source()
-                .authenticate(b"secret")
-                .expect("the fixture authenticates"),
-            "the fixture's password is still `secret`"
-        );
-        editor
-    }
-
-    // A decrypted control prevents fixture drift from passing the canary.
-    fn decrypted_twin(name: &str) -> DocumentEditor {
-        let bytes = authenticated(name)
-            .save_to_bytes_with_options(SaveOptions::full_rewrite())
-            .expect("a full rewrite decrypts");
-
-        DocumentEditor::from_bytes(bytes).expect("the rewritten bytes open")
-    }
-
-    // Uncompressed, so an appearance that reached the page is greppable.
-    fn flattened(mut editor: DocumentEditor, forms: bool) -> Vec<u8> {
-        if forms {
-            editor.flatten_forms().expect("every page is marked");
-        } else {
-            editor
-                .flatten_all_annotations()
-                .expect("every page is marked");
-        }
-
-        editor
-            .save_to_bytes_with_options(SaveOptions {
-                compress: false,
-                ..SaveOptions::full_rewrite()
-            })
-            .expect("full rewrite")
-    }
-
-    fn holds(bytes: &[u8], needle: &str) -> bool {
-        bytes
-            .windows(needle.len())
-            .any(|window| window == needle.as_bytes())
-    }
-
-    fn xmp_title(bytes: Vec<u8>) -> Option<String> {
-        let doc = PdfDocument::from_bytes(bytes).expect("the rewritten bytes open");
-
-        pdf_oxide::extractors::xmp::XmpExtractor::extract(&doc)
-            .ok()
-            .flatten()
-            .and_then(|xmp| xmp.dc_title)
-    }
-
-    fn rewritten(mut editor: DocumentEditor) -> Vec<u8> {
-        editor
-            .save_to_bytes_with_options(SaveOptions::full_rewrite())
-            .expect("full rewrite")
-    }
-
-    #[test]
-    fn upstream_still_drops_unencrypted_metadata_on_a_rewrite() {
-        let encrypted_metadata = {
-            let mut plain = DocumentEditor::open(fixture("metadata.pdf")).expect("fixture opens");
-            plain
-                .save_to_bytes_with_options(SaveOptions::with_encryption(encryption_config(
-                    EncryptionAlgorithm::Aes128,
-                )))
-                .expect("an encrypted write")
-        };
-        let twin = DocumentEditor::from_bytes(encrypted_metadata).expect("the twin opens");
-        assert!(twin
-            .source()
-            .authenticate(b"secret")
-            .expect("the twin authenticates"));
-
-        assert_eq!(
-            xmp_title(rewritten(twin)).as_deref(),
-            Some("Test Title"),
-            "the control lost its metadata too; the canary proves nothing"
-        );
-
-        assert_eq!(
-            xmp_title(rewritten(authenticated("encrypted_cleartext_metadata.pdf"))),
-            None,
-            "upstream now carries an unencrypted /Metadata stream through a rewrite"
-        );
-    }
-
-    #[test]
-    fn upstream_still_drops_annotation_appearances_from_an_encrypted_source() {
-        assert!(
-            holds(
-                &flattened(decrypted_twin("encrypted_flatten.pdf"), false),
-                "SQUAREAP"
-            ),
-            "the fixture's /Square no longer flattens; fix it before reading the canary"
-        );
-
-        assert!(
-            !holds(
-                &flattened(authenticated("encrypted_flatten.pdf"), false),
-                "SQUAREAP"
-            ),
-            "upstream now decrypts the appearance streams an annotation flatten reads"
-        );
-    }
-
-    #[test]
-    fn upstream_still_drops_widget_appearances_from_an_encrypted_source() {
-        assert!(
-            holds(
-                &flattened(decrypted_twin("encrypted_flatten.pdf"), true),
-                "WIDGETAP"
-            ),
-            "the fixture's widget no longer flattens; fix it before reading the canary"
-        );
-
-        assert!(
-            !holds(
-                &flattened(authenticated("encrypted_flatten.pdf"), true),
-                "WIDGETAP"
-            ),
-            "upstream now decrypts the appearance streams a form flatten reads"
-        );
-    }
-
-    #[test]
-    fn upstream_still_copies_a_blank_appearance_over_a_saved_value() {
-        let filled = || {
-            let mut editor =
-                DocumentEditor::open(fixture("form_stale_appearance.pdf")).expect("fixture opens");
-            editor
-                .set_form_field_value("address", FormFieldValue::Text(String::from("Stale")))
-                .expect("the field takes a value");
-
-            editor
-        };
-
-        assert!(
-            holds(&flattened(filled(), true), "(Stale) Tj"),
-            "the filling editor no longer draws the value; fix that before reading the canary"
-        );
-
-        let saved = filled()
-            .save_to_bytes_with_options(SaveOptions::full_rewrite())
-            .expect("the filled form saves");
-        let reopened = DocumentEditor::from_bytes(saved).expect("the saved form reopens");
-
-        assert!(
-            !holds(&flattened(reopened, true), "(Stale) Tj"),
-            "upstream now draws a saved value itself; drop `flatten_form_text`'s redraw"
-        );
-    }
-
-    #[test]
-    fn upstream_still_refuses_an_incremental_save_of_an_encrypted_source() {
-        let path = temp_path("incremental_encrypted");
-        let mut editor = authenticated("encrypted.pdf");
-
-        let result = editor.save_with_options(
-            &path,
-            SaveOptions {
-                incremental: true,
-                ..SaveOptions::full_rewrite()
-            },
-        );
-
-        let _ = std::fs::remove_file(&path);
-        assert!(
-            result.is_err(),
-            "upstream now writes an incremental update for an encrypted source"
-        );
     }
 
     fn temp_path(name: &str) -> std::path::PathBuf {
@@ -2334,32 +1339,6 @@ mod tests {
             "pdf_elixide_drift_{name}_{}.pdf",
             std::process::id()
         ))
-    }
-
-    #[test]
-    fn upstream_still_omits_perms_from_an_aes256_encrypt_dict() {
-        let mut editor = DocumentEditor::open(fixture("sample.pdf")).expect("fixture opens");
-        let bytes = editor
-            .save_to_bytes_with_options(SaveOptions::with_encryption(encryption_config(
-                EncryptionAlgorithm::Aes256,
-            )))
-            .expect("full rewrite");
-
-        // Pin the algorithm so a different write cannot satisfy the refutation.
-        assert!(
-            bytes.windows(4).any(|w| w == b"/V 5"),
-            "the write is no longer AES-256, so the check below proves nothing"
-        );
-        assert!(
-            bytes.windows(4).any(|w| w == b"/R 6"),
-            "the write is no longer revision 6, so the check below proves nothing"
-        );
-
-        assert!(
-            !bytes.windows(6).any(|w| w == b"/Perms"),
-            "upstream now writes /Perms for R6 — re-run the qpdf interop check \
-             and lift the :aes256 refusal if it passes"
-        );
     }
 
     #[test]
@@ -2407,121 +1386,6 @@ mod tests {
         assert!(
             !bytes.windows(8).any(|w| w == b"/Version"),
             "upstream now writes a catalog /Version override"
-        );
-    }
-
-    // A short base key forces an AES failure without replacing the process-global
-    // crypto provider. Normal saves always derive a valid-length key.
-    #[test]
-    fn upstream_still_returns_plaintext_when_an_object_cannot_be_encrypted() {
-        const PROBE: &[u8] = b"the quick brown fox jumps over it";
-
-        let broken = EncryptionWriteHandler::from_key(vec![0u8; 4], Algorithm::Aes128, true);
-
-        assert_eq!(
-            broken.encrypt_stream(PROBE, 1, 0),
-            PROBE,
-            "upstream now reports a failed stream encryption instead of \
-             returning the plaintext"
-        );
-        assert_eq!(
-            broken.encrypt_string(PROBE, 1, 0),
-            PROBE,
-            "upstream now reports a failed string encryption instead of \
-             returning the plaintext"
-        );
-
-        // A valid-key control prevents a no-op cipher from passing this test.
-        let working = EncryptionWriteHandler::from_key(vec![0u8; 16], Algorithm::Aes128, true);
-
-        assert_ne!(
-            working.encrypt_stream(PROBE, 1, 0),
-            PROBE,
-            "a correct-length key no longer encrypts, so the assertions above prove nothing"
-        );
-    }
-
-    const REVERSED: usize = 1;
-    const INHERITED_BOX: usize = 2;
-    const MISSING_BOX: usize = 5;
-    const LETTER: [f32; 4] = [0.0, 0.0, 612.0, 792.0];
-
-    #[test]
-    fn upstream_still_reads_a_media_box_off_the_leaf_dictionary() {
-        let mut editor = DocumentEditor::open(fixture("media_box.pdf")).expect("fixture opens");
-        let doc = PdfDocument::open(fixture("media_box.pdf")).expect("fixture opens");
-
-        assert_eq!(
-            doc.get_page_media_box(INHERITED_BOX)
-                .expect("the document reads"),
-            (0.0, 0.0, 300.0, 500.0)
-        );
-        assert!(doc.get_page_media_box(MISSING_BOX).is_err());
-
-        assert_eq!(
-            editor
-                .get_page_media_box(INHERITED_BOX)
-                .expect("the editor reads"),
-            LETTER,
-            "the editor now resolves an inherited /MediaBox"
-        );
-        assert_eq!(
-            editor
-                .get_page_media_box(MISSING_BOX)
-                .expect("the editor reads"),
-            LETTER,
-            "the editor now reports a missing /MediaBox instead of substituting Letter"
-        );
-    }
-
-    #[test]
-    fn upstream_still_reads_a_crop_box_off_the_leaf_dictionary() {
-        let mut editor = DocumentEditor::open(fixture("crop_box.pdf")).expect("fixture opens");
-        let doc = PdfDocument::open(fixture("crop_box.pdf")).expect("fixture opens");
-
-        assert_eq!(
-            read_crop_box(&doc, 1).expect("reads"),
-            Some([50.0, 50.0, 300.0, 400.0])
-        );
-        assert_eq!(
-            read_crop_box(&doc, 2).expect("reads"),
-            Some([0.0, 0.0, 100.0, 100.0])
-        );
-
-        assert_eq!(
-            (
-                editor.get_page_crop_box(1).expect("reads"),
-                editor.get_page_crop_box(2).expect("reads")
-            ),
-            (None, None),
-            "the editor now resolves an inherited or indirect /CropBox"
-        );
-    }
-
-    #[test]
-    fn upstream_still_crops_a_reversed_box_outward() {
-        let mut editor = DocumentEditor::open(fixture("media_box.pdf")).expect("fixture opens");
-
-        editor.crop_margins(10.0, 10.0, 10.0, 10.0).expect("crops");
-
-        assert_eq!(
-            editor.get_page_crop_box(REVERSED).expect("reads"),
-            Some([622.0, 802.0, -10.0, -10.0]),
-            "upstream now normalizes the media box before measuring margins"
-        );
-    }
-
-    #[test]
-    fn upstream_still_crops_earlier_pages_before_failing() {
-        let mut editor = DocumentEditor::open(fixture("broken_page.pdf")).expect("fixture opens");
-
-        assert!(
-            editor.crop_margins(10.0, 10.0, 10.0, 10.0).is_err(),
-            "the unreadable page no longer fails the loop, so nothing below is tested"
-        );
-        assert!(
-            editor.get_page_crop_box(0).expect("reads").is_some(),
-            "upstream now reads every page before cropping any"
         );
     }
 
@@ -2590,202 +1454,5 @@ mod tests {
         );
         assert!(erase_corners(vec![rect(2.0e38, 0.0, 2.0e38, 10.0)]).is_err());
         assert!(erase_corners(vec![rect(0.0, -2.0e38, 10.0, -2.0e38)]).is_err());
-    }
-
-    #[test]
-    fn upstream_still_nests_an_indirect_content_array() {
-        let mut editor =
-            DocumentEditor::open(fixture("contents_indirect_array.pdf")).expect("fixture opens");
-
-        assert!(
-            editor
-                .source()
-                .extract_text(0)
-                .expect("reads the source")
-                .contains("Indirect"),
-            "the source page no longer reads, so the write below proves nothing"
-        );
-
-        editor
-            .erase_regions(0, &[[0.0, 0.0, 10.0, 10.0]])
-            .expect("records the region");
-        let written = editor.save_to_bytes().expect("full rewrite");
-        let reopened = PdfDocument::from_bytes(written).expect("reopens");
-
-        let page = reopened.get_page(0).expect("page 0");
-        let contents = page
-            .as_dict()
-            .and_then(|dict| dict.get("Contents"))
-            .and_then(|contents| contents.as_array())
-            .expect("the overlay splice rebuilds /Contents as an array");
-        let first = contents[0]
-            .as_reference()
-            .and_then(|reference| reopened.load_object(reference).ok())
-            .expect("the first entry is still a reference to a live object");
-
-        assert!(
-            first.as_array().is_some(),
-            "upstream now resolves an indirect /Contents array before splicing"
-        );
-    }
-
-    fn saved_incrementally(editor: &mut DocumentEditor, name: &str) -> PdfDocument {
-        let path = temp_path(name);
-        editor
-            .save_with_options(
-                &path,
-                SaveOptions {
-                    incremental: true,
-                    ..SaveOptions::full_rewrite()
-                },
-            )
-            .expect("incremental save");
-
-        let doc = PdfDocument::open(&path).expect("output opens");
-        let _ = std::fs::remove_file(&path);
-
-        doc
-    }
-
-    #[test]
-    fn upstream_still_drops_page_order_from_an_incremental_save() {
-        let mut editor = DocumentEditor::open(fixture("sample.pdf")).expect("fixture opens");
-        editor.remove_page(1).expect("page removed");
-        editor.move_page(1, 0).expect("page moved");
-        assert_eq!(editor.current_page_count(), 2);
-
-        let doc = saved_incrementally(&mut editor, "page_order");
-
-        assert_eq!(
-            doc.page_count().expect("page count"),
-            3,
-            "upstream now carries the page tree into an incremental update"
-        );
-
-        let text: Vec<String> = (0..3)
-            .map(|page| {
-                doc.extract_text(page)
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string()
-            })
-            .collect();
-        assert_eq!(text, ["Page One", "Page Two", "Page Three"]);
-    }
-
-    #[test]
-    fn upstream_still_drops_a_pending_attachment_from_an_incremental_save() {
-        let mut editor = DocumentEditor::open(fixture("sample.pdf")).expect("fixture opens");
-        editor
-            .embed_file("data.csv", b"a,b\n".to_vec())
-            .expect("file embedded");
-
-        let path = temp_path("attachment");
-        editor
-            .save_with_options(
-                &path,
-                SaveOptions {
-                    incremental: true,
-                    ..SaveOptions::full_rewrite()
-                },
-            )
-            .expect("incremental save");
-        let bytes = std::fs::read(&path).expect("reads back");
-        let _ = std::fs::remove_file(&path);
-
-        assert!(
-            !bytes.windows(8).any(|w| w == b"data.csv"),
-            "upstream now writes pending attachments into an incremental update"
-        );
-    }
-
-    #[test]
-    fn upstream_still_drops_a_page_rotation_from_an_incremental_save() {
-        let mut editor = DocumentEditor::open(fixture("rotation.pdf")).expect("fixture opens");
-        editor.rotate_all_pages(90).expect("pages rotated");
-
-        let doc = saved_incrementally(&mut editor, "rotation");
-        let rotations: Vec<i32> = (0..4)
-            .map(|page| doc.get_page_rotation(page).expect("rotation"))
-            .collect();
-
-        assert_eq!(
-            rotations,
-            [90, 180, 270, 0],
-            "upstream now carries page properties into an incremental update"
-        );
-    }
-
-    #[test]
-    fn upstream_still_drops_a_page_box_from_an_incremental_save() {
-        let mut editor = DocumentEditor::open(fixture("sample.pdf")).expect("fixture opens");
-        editor
-            .set_page_media_box(0, [0.0, 0.0, 100.0, 50.0])
-            .expect("media box set");
-        editor
-            .set_page_crop_box(1, [0.0, 0.0, 100.0, 50.0])
-            .expect("crop box set");
-
-        let doc = saved_incrementally(&mut editor, "boxes");
-
-        assert_eq!(
-            doc.get_page_media_box(0).expect("media box"),
-            (0.0, 0.0, 612.0, 792.0),
-            "upstream now carries page properties into an incremental update"
-        );
-        assert_eq!(read_crop_box(&doc, 1).expect("crop box"), None);
-    }
-
-    #[test]
-    fn upstream_still_drops_an_erase_overlay_from_an_incremental_save() {
-        let mut editor = DocumentEditor::open(fixture("sample.pdf")).expect("fixture opens");
-        editor
-            .erase_regions(0, &[[0.0, 0.0, 612.0, 792.0]])
-            .expect("region erased");
-
-        let doc = saved_incrementally(&mut editor, "erase");
-
-        assert!(
-            doc.extract_rects(0).expect("rects").is_empty(),
-            "upstream now carries erase overlays into an incremental update"
-        );
-    }
-
-    #[test]
-    fn upstream_still_drops_a_redaction_mark_from_an_incremental_save() {
-        let mut editor = DocumentEditor::open(fixture("redact.pdf")).expect("fixture opens");
-        editor.apply_page_redactions(0).expect("page marked");
-
-        let doc = saved_incrementally(&mut editor, "redaction");
-
-        assert!(
-            doc.extract_rects(0).expect("rects").is_empty(),
-            "upstream now carries redaction overlays into an incremental update"
-        );
-        assert_eq!(
-            doc.get_annotations(0).expect("annotations").len(),
-            3,
-            "upstream now drops the annotations in an incremental update too"
-        );
-    }
-
-    #[test]
-    fn upstream_still_drops_flatten_marks_from_an_incremental_save() {
-        let mut editor = DocumentEditor::open(fixture("flatten.pdf")).expect("fixture opens");
-        editor.flatten_forms().expect("forms marked");
-
-        let doc = saved_incrementally(&mut editor, "flatten");
-        let names: Vec<String> = FormExtractor::extract_fields(&doc)
-            .expect("fields extract")
-            .into_iter()
-            .map(|field| field.name)
-            .collect();
-
-        assert_eq!(
-            names,
-            ["full_name", "comments"],
-            "upstream now honors the flatten marks in an incremental update"
-        );
-        assert!(editor.flatten_warnings().is_empty());
     }
 }

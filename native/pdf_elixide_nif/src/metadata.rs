@@ -7,6 +7,7 @@ use pdf_oxide::{
         page_labels::{PageLabelExtractor, PageLabelRange, PageLabelStyle},
         xmp::{XmpExtractor, XmpMetadata},
     },
+    optional_content::decode_pdf_text_string,
     PdfDocument,
 };
 use rustler::{NifMap, NifResult, NifUnitEnum, ResourceArc};
@@ -17,7 +18,6 @@ use crate::{
     page_label::{self, TooLong, MAX_LETTERED, MAX_ROMAN_READ},
     pages::ensure_page_in_range,
     resource::DocumentResource,
-    text_string::{decode_pdf_text_string, encode_pdf_text_string},
 };
 
 // Shared by document reads and the editor's pending `/Info` values.
@@ -36,7 +36,7 @@ pub(crate) struct MetadataNif {
 
 impl MetadataNif {
     // Every field absent. Mirrors what upstream's sanitizer leaves behind, so
-    // `editor_info` reports the scrub and `resupply_info` does not undo it.
+    // `editor_info` reports the scrub.
     pub(crate) fn scrubbed() -> Self {
         Self {
             title: None,
@@ -60,42 +60,25 @@ pub(crate) fn normalize_text(value: Option<String>) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-// The fields upstream's struct has; `/Trapped` has no slot and is dropped
-// by any write that emits `/Info`. Dates are ASCII-checked before they get
-// here, so the encoder's BOM branch never touches one.
-pub(crate) fn to_document_info(info: &MetadataNif) -> DocumentInfo {
-    let encode = |value: &Option<String>| value.as_deref().map(encode_pdf_text_string);
+// `base` keeps the entries this library has no field for.
+pub(crate) fn to_document_info(info: &MetadataNif, base: DocumentInfo) -> DocumentInfo {
+    let info = info.clone();
 
     DocumentInfo {
-        title: encode(&info.title),
-        author: encode(&info.author),
-        subject: encode(&info.subject),
-        keywords: encode(&info.keywords),
-        creator: encode(&info.creator),
-        producer: encode(&info.producer),
-        creation_date: encode(&info.creation_date),
-        mod_date: encode(&info.modification_date),
+        title: info.title,
+        author: info.author,
+        subject: info.subject,
+        keywords: info.keywords,
+        creator: info.creator,
+        producer: info.producer,
+        creation_date: info.creation_date,
+        mod_date: info.modification_date,
+        ..base
     }
 }
 
-// Whether a write would emit anything: `/Trapped` alone does not count.
-pub(crate) fn has_info_text(info: &MetadataNif) -> bool {
-    [
-        &info.title,
-        &info.author,
-        &info.subject,
-        &info.keywords,
-        &info.creator,
-        &info.producer,
-        &info.creation_date,
-        &info.modification_date,
-    ]
-    .into_iter()
-    .any(Option::is_some)
-}
-
-// Decode every `/Info` field through one path so `/Producer` and `/Creator` do
-// not use a different, UTF-8-unaware helper.
+// Read here rather than through `document_info`, which refuses an encrypted
+// document and keeps values this library reports as absent.
 pub(crate) fn read_metadata(doc: &PdfDocument) -> MetadataNif {
     let info = doc
         .trailer()
@@ -287,7 +270,7 @@ struct PageLabelRangeNif {
     start_page: usize,
     style: PageLabelStyleNif,
     prefix: Option<String>,
-    start_value: u32,
+    start_value: u64,
 }
 
 fn style_to_nif(style: PageLabelStyle) -> PageLabelStyleNif {
@@ -322,98 +305,20 @@ fn document_page_label_ranges(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        has_info_text, normalize_text, read_metadata, to_document_info, MetadataNif, PdfDocument,
-    };
-
-    fn fixture(name: &str) -> String {
-        format!(
-            "{}/../../test/fixtures/{}",
-            env!("CARGO_MANIFEST_DIR"),
-            name
-        )
-    }
+    use super::{normalize_text, to_document_info, DocumentInfo, MetadataNif};
 
     #[test]
-    fn producer_and_creator_still_diverge_from_upstreams_own_accessors() {
-        let doc = PdfDocument::open(fixture("metadata_encodings.pdf")).expect("fixture opens");
-        let metadata = read_metadata(&doc);
-
-        assert_eq!(metadata.creator.as_deref(), Some("Créateur"));
-        assert_eq!(metadata.producer.as_deref(), Some("pdf_elixide ✓"));
-
-        // Upstream's accessors do not, which is the whole reason for the local
-        // read. Both branches, so a partial fix upstream is still caught.
-        assert_ne!(
-            doc.document_creator().as_deref(),
-            metadata.creator.as_deref(),
-            "upstream now decodes BOM-less UTF-8 in /Creator"
-        );
-        assert_ne!(
-            doc.document_producer().as_deref(),
-            metadata.producer.as_deref(),
-            "upstream now strips the PDF 2.0 BOM from /Producer"
-        );
-    }
-
-    #[test]
-    fn to_document_info_encodes_every_field_and_drops_trapped() {
-        let info = MetadataNif {
-            title: Some("Título".into()),
-            author: Some("Jane".into()),
-            subject: None,
-            keywords: Some("a, b".into()),
-            creator: Some("Créateur".into()),
-            producer: Some("pdf_elixide ✓".into()),
-            creation_date: Some("D:20240115120000Z".into()),
-            modification_date: None,
+    fn to_document_info_keeps_the_entries_it_has_no_field_for() {
+        let base = DocumentInfo {
+            title: Some("Old".into()),
             trapped: Some("True".into()),
+            custom: [("Department".to_string(), "Legal".to_string())].into(),
+            ..DocumentInfo::default()
         };
+        let edited = to_document_info(&MetadataNif::scrubbed(), base.clone());
 
-        let document_info = to_document_info(&info);
-
-        assert_eq!(document_info.title.as_deref(), Some("\u{FEFF}Título"));
-        assert_eq!(document_info.author.as_deref(), Some("Jane"));
-        assert_eq!(document_info.subject, None);
-        assert_eq!(document_info.keywords.as_deref(), Some("a, b"));
-        assert_eq!(document_info.creator.as_deref(), Some("\u{FEFF}Créateur"));
-        assert_eq!(
-            document_info.producer.as_deref(),
-            Some("\u{FEFF}pdf_elixide ✓")
-        );
-        assert_eq!(
-            document_info.creation_date.as_deref(),
-            Some("D:20240115120000Z")
-        );
-        assert_eq!(document_info.mod_date, None);
-        assert!(!document_info
-            .to_object()
-            .as_dict()
-            .unwrap()
-            .contains_key("Trapped"));
-    }
-
-    #[test]
-    fn has_info_text_ignores_trapped() {
-        let empty = MetadataNif {
-            title: None,
-            author: None,
-            subject: None,
-            keywords: None,
-            creator: None,
-            producer: None,
-            creation_date: None,
-            modification_date: None,
-            trapped: Some("True".into()),
-        };
-        assert!(!has_info_text(&empty));
-
-        let dated = MetadataNif {
-            modification_date: Some("D:2024".into()),
-            trapped: None,
-            ..empty
-        };
-        assert!(has_info_text(&dated));
+        assert_eq!(edited.title, None);
+        assert_eq!((edited.trapped, edited.custom), (base.trapped, base.custom));
     }
 
     #[test]

@@ -236,8 +236,7 @@ as chapter openings:
 Document.running_regions!(doc, area: :header, threshold: 0.5)
 ```
 
-Bare page numbers are excluded. A margin line whose number changes is usually
-missed on the first page; see `PdfElixide.Document.running_regions/2`.
+Bare page numbers are excluded; a margin line such as "Page 3 of 10" is reported.
 
 To read text without them, pass each page's boxes as `:exclude_regions`. The
 spans are in the frame that option filters in, rotated pages included:
@@ -269,16 +268,11 @@ editor = Editor.open!("path/to/file.pdf")
 
 editor =
   Enum.reduce(regions, editor, fn {index, spans}, editor ->
-    page = Document.page!(doc, index)
-    rotation = Page.rotation!(page)
-    media_box = Page.media_box!(page)
+    media_box = doc |> Document.page!(index) |> Page.media_box!()
 
     boxes =
-      for span <- spans do
-        if rotation == 180 or span.rotation != 0.0,
-          do: Rect.to_user_space(span.page_bbox, rotation, media_box),
-          else: span.page_bbox
-      end
+      for span <- spans,
+          do: Rect.to_user_space(span.page_bbox, span.page_rotation, media_box)
 
     Editor.erase_regions!(editor, index, boxes)
   end)
