@@ -199,6 +199,11 @@ inline, where this does not arise.
 appended to a verbatim copy of the original file, so what was removed would stay
 readable. Write a full rewrite.
 
+**A signed document**, unless
+`PdfElixide.Editor.allow_invalidating_signatures/1` has been called: keeping its
+signatures means keeping its original bytes. See
+[Signed documents](editing.md#signed-documents).
+
 **A write with `garbage_collect: false`**, after a redaction, with one pending,
 or after a sanitization. Scripts, metadata, form values and annotations are only
 dropped from the file when the write collects what nothing references.

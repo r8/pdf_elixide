@@ -278,6 +278,15 @@ fn editor_to_bytes(
     })
 }
 
+#[rustler::nif(schedule = "DirtyCpu")]
+fn editor_allow_invalidating_signatures(resource: ResourceArc<EditorResource>) -> NifResult<Atom> {
+    resource.editor.with_lock(|editor| {
+        editor.allow_signatures_to_go();
+
+        Ok(atoms::ok())
+    })
+}
+
 #[rustler::nif(schedule = "DirtyIo")]
 fn editor_save(
     resource: ResourceArc<EditorResource>,
@@ -446,7 +455,7 @@ fn ensure_unlocked<'a>(editor: &OpenEditor, names: impl Iterator<Item = &'a str>
         return Ok(());
     }
 
-    if editor.signing().overlooked {
+    if editor.signing().locks_unread {
         return Err(tagged_err(
             atoms::unsupported(),
             "This document has a signature whose field locks cannot be checked. Nothing \

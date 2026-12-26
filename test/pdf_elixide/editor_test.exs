@@ -3533,6 +3533,16 @@ defmodule PdfElixide.EditorTest do
       assert removed > 0
     end
 
+    test "still runs after a write refused to keep a signature" do
+      editor = Editor.open!(Path.join(@fixtures, "form_signature_cms.pdf"))
+      on_exit(fn -> Editor.close(editor) end)
+      Editor.add_redaction!(editor, 0, %Rect{x: 1.0, y: 1.0, width: 2.0, height: 2.0})
+      assert {:error, %Error{reason: :unsupported}} = Editor.to_binary(editor)
+
+      Editor.allow_invalidating_signatures!(editor)
+      assert {:ok, _} = Editor.apply_redactions(editor)
+    end
+
     # The bar sits inside the padded region but outside the default one.
     test "a refusal is not retried with other options by a write" do
       region = %Rect{x: 100.0, y: 690.0, width: 80.0, height: 30.0}
@@ -4530,6 +4540,248 @@ defmodule PdfElixide.EditorTest do
     Document.close(doc)
 
     files
+  end
+
+  describe "signatures stored in an unusual way" do
+    defp locking(opts) do
+      type = Keyword.get(opts, :type, "/Sig")
+      action = Keyword.get(opts, :action, "/Include")
+      perms = if opts[:certified], do: "/Perms << /DocMDP 6 0 R >>"
+
+      certifies =
+        if opts[:certified] do
+          "<< /Type /SigRef /TransformMethod /DocMDP " <>
+            "/TransformParams << /Type /TransformParams /P 2 /V /1.2 >> >>"
+        end
+
+      RawPdf.page("", "/AcroForm << /Fields [5 0 R 9 0 R 10 0 R] >> #{perms}", "", [
+        "<< /T (sig) /FT #{type} /V 6 0 R >>",
+        "<< /Type /Sig /ByteRange [0 10 20 10] /Contents <00> /Reference [#{certifies} " <>
+          "<< /Type /SigRef /TransformMethod /FieldMDP /TransformParams " <>
+          "<< /Type /TransformParams /Action #{action} /Fields [(second)] >> >>] >>",
+        "/Sig",
+        "/Include",
+        "<< /T (first) /FT /Tx /V (a) >>",
+        "<< /T (second) /FT /Tx /V (b) >>"
+      ])
+    end
+
+    test "a field lock that cannot be read refuses every value" do
+      for certified <- [true, false],
+          shape <- [[type: "7 0 R"], [action: "8 0 R"], [type: "7 0 R", action: "8 0 R"]] do
+        editor = Editor.from_binary!(locking([certified: certified] ++ shape))
+        on_exit(fn -> Editor.close(editor) end)
+
+        assert {:error, %Error{reason: :unsupported}} = Form.put_value(editor, "first", "x")
+        assert {:error, %Error{reason: :unsupported}} = Form.put_value(editor, "second", "x")
+        assert {:ok, _} = editor |> Editor.allow_invalidating_signatures!() |> fill_second()
+      end
+    end
+
+    test "a field lock that can be read refuses only its own fields" do
+      for certified <- [true, false] do
+        editor = Editor.from_binary!(locking(certified: certified))
+        on_exit(fn -> Editor.close(editor) end)
+
+        assert {:ok, _} = Form.put_value(editor, "first", "x")
+        assert {:error, %Error{reason: :unsupported}} = fill_second(editor)
+      end
+    end
+
+    defp fill_second(editor), do: Form.put_value(editor, "second", "x")
+
+    # Nested deeper than the form is read.
+    defp deep_form(first, signature) do
+      last = 266
+
+      chain =
+        for n <- 8..last do
+          kids = if n == last, do: "/FT /Tx", else: "/Kids [#{n + 1} 0 R]"
+          "<< /T (level#{n}) #{kids} >>"
+        end
+
+      RawPdf.page("", "/AcroForm << /Fields [5 0 R 8 0 R] >>", "", [
+        first,
+        signature,
+        "/Sig" | chain
+      ])
+    end
+
+    test "a form too deep to read keeps a signature it may hold" do
+      signature = "<< /Type /Sig /ByteRange [0 10 20 10] /Contents <00> >>"
+      signed = deep_form("<< /T (sig) /FT 7 0 R /V 6 0 R >>", signature)
+      editor = Editor.from_binary!(signed)
+      on_exit(fn -> Editor.close(editor) end)
+      Editor.set_title!(editor, "New")
+
+      assert {:error, %Error{reason: :unsupported}} = Editor.to_binary(editor)
+      assert String.starts_with?(Editor.to_binary!(editor, incremental: true), signed)
+      Editor.allow_invalidating_signatures!(editor)
+      assert {:ok, _} = Editor.to_binary(editor)
+
+      # One the default save sees is kept by it, and an unsigned form is written.
+      plain = deep_form("<< /T (sig) /FT /Sig /V 6 0 R >>", signature)
+      editor = Editor.from_binary!(plain)
+      on_exit(fn -> Editor.close(editor) end)
+      assert String.starts_with?(editor |> Editor.set_title!("New") |> Editor.to_binary!(), plain)
+
+      editor = Editor.from_binary!(deep_form("<< /T (a) /FT /Tx >>", "null"))
+      on_exit(fn -> Editor.close(editor) end)
+      assert {:ok, _} = editor |> Editor.set_title!("New") |> Editor.to_binary()
+    end
+  end
+
+  describe "a signed source" do
+    @signed_pdf Path.join(@fixtures, "form_signature_cms.pdf")
+
+    test "a filled field and a redaction that removes nothing keep the signature" do
+      for step <- [
+            &(&1 |> Editor.mark_redactions!(0) |> Editor.unmark_redactions!(0)),
+            &tap(&1, fn editor -> Editor.apply_redactions!(editor) end)
+          ] do
+        editor = Editor.open!(@signed_pdf)
+        on_exit(fn -> Editor.close(editor) end)
+
+        editor |> Form.put_value!("signer_name", "Ada") |> step.()
+        written = Editor.to_binary!(editor)
+
+        doc = Document.from_binary!(written)
+        assert [signature] = PdfElixide.Signature.list!(doc)
+        assert PdfElixide.Signature.verify(signature, written) == {:ok, :valid}
+        assert Form.value!(doc, "signer_name") == "Ada"
+      end
+    end
+
+    test "a signature whose field type is an indirect object is still protected" do
+      signature = "<< /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 1 3 1] /Contents <00> >>"
+
+      pdf =
+        RawPdf.page("", "/AcroForm << /Fields [5 0 R] >>", "", [
+          "<< /T (signature) /FT 7 0 R /V 6 0 R >>",
+          signature,
+          "/Sig"
+        ])
+
+      editor = Editor.from_binary!(pdf)
+      on_exit(fn -> Editor.close(editor) end)
+      Editor.set_title!(editor, "New")
+
+      assert {:error, %Error{reason: :unsupported}} = Editor.to_binary(editor)
+      assert editor |> Editor.to_binary!(incremental: true) |> String.starts_with?(pdf)
+
+      Editor.allow_invalidating_signatures!(editor)
+      assert {:ok, _} = Editor.to_binary(editor)
+    end
+
+    test "a certification only the catalog names is protected, usage rights are not" do
+      pdf = fn key ->
+        RawPdf.page(
+          "",
+          "/Perms << /#{key} 5 0 R >> /OpenAction << /S /JavaScript /JS (SECRETJS) >>",
+          "",
+          ["<< /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 1 3 1] /Contents <00> >>"]
+        )
+      end
+
+      certified = Editor.from_binary!(pdf.("DocMDP"))
+      on_exit(fn -> Editor.close(certified) end)
+
+      assert {:error, %Error{reason: :unsupported}} = Editor.merge(certified, @valid_pdf)
+
+      assert {:error, %Error{reason: :unsupported}} =
+               PdfElixide.Compliance.convert(certified, :pdf_a_2b)
+
+      Editor.sanitize!(certified)
+      assert {:error, %Error{reason: :unsupported}} = Editor.to_binary(certified)
+      Editor.allow_invalidating_signatures!(certified)
+      refute Editor.to_binary!(certified) =~ "SECRETJS"
+
+      reader = Editor.from_binary!(pdf.("UR3"))
+      on_exit(fn -> Editor.close(reader) end)
+      Editor.sanitize!(reader)
+      refute Editor.to_binary!(reader) =~ "SECRETJS"
+    end
+
+    # Same length, so the cross-reference table still holds.
+    test "a signature beside an unreadable field is still protected" do
+      signed = File.read!(@signed_pdf)
+      pdf = String.replace(signed, "/Fields [6 0 R 7 0 R]", "/Fields[6 0 R 99 0 R]")
+      assert pdf != signed
+
+      editor = Editor.from_binary!(pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      assert {:error, %Error{reason: :invalid_pdf}} = PdfElixide.Signature.list(editor)
+      assert {:error, %Error{reason: :unsupported}} = Editor.merge(editor, @valid_pdf)
+
+      assert {:error, %Error{reason: :unsupported}} =
+               PdfElixide.Compliance.convert(editor, :pdf_a_2b)
+
+      Editor.allow_invalidating_signatures!(editor)
+      assert {:ok, _} = Editor.merge(editor, @valid_pdf)
+    end
+
+    test "an unreadable field alone needs the same permission" do
+      unsigned = File.read!(@signed_pdf)
+      pdf = String.replace(unsigned, "/Fields [6 0 R 7 0 R]", "/Fields[7 0 R 99 0 R]")
+
+      editor = Editor.from_binary!(pdf)
+      on_exit(fn -> Editor.close(editor) end)
+
+      assert {:error, %Error{reason: :unsupported, message: message}} =
+               Editor.merge(editor, @valid_pdf)
+
+      assert message =~ "cannot all be read"
+    end
+
+    defp signed_editor do
+      editor = Editor.open!(@signed_pdf)
+      on_exit(fn -> Editor.close(editor) end)
+      editor
+    end
+
+    defp verdict(bytes) do
+      doc = Document.from_binary!(bytes)
+      on_exit(fn -> Document.close(doc) end)
+      [signature] = PdfElixide.Signature.list!(doc)
+      PdfElixide.Signature.verify!(signature, bytes)
+    end
+
+    test "a default write appends, so the signature stays valid" do
+      editor = signed_editor()
+      source = File.read!(@signed_pdf)
+
+      bytes = editor |> Form.put_value!("signer_name", "Ada") |> Editor.to_binary!()
+
+      assert String.starts_with?(bytes, source)
+      assert verdict(bytes) == :valid
+      assert "Ada" == bytes |> Document.from_binary!() |> Form.value!("signer_name")
+    end
+
+    test "a change only a full rewrite can carry is refused at the write" do
+      for change <- [
+            &Editor.set_rotation!(&1, 0, 90),
+            &Editor.embed_file!(&1, "a.txt", "a"),
+            &Editor.flatten_annotations!/1,
+            &(Editor.sanitize!(&1) && &1)
+          ] do
+        editor = change.(signed_editor())
+
+        assert {:error, %Error{reason: :unsupported}} = Editor.to_binary(editor)
+
+        assert {:ok, _bytes} =
+                 editor |> Editor.allow_invalidating_signatures!() |> Editor.to_binary()
+      end
+    end
+
+    test "a merge or a conversion is refused at the call" do
+      for call <- [&Editor.merge(&1, @fonts_pdf), &PdfElixide.Compliance.convert(&1, :pdf_a_2b)] do
+        editor = signed_editor()
+
+        assert {:error, %Error{reason: :unsupported}} = call.(editor)
+        assert {:ok, _} = editor |> Editor.allow_invalidating_signatures!() |> call.()
+      end
+    end
   end
 
   describe "embed_file/4" do

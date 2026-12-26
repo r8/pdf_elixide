@@ -91,6 +91,9 @@ is left as it was unless the entry says otherwise:
     refusal that can change the editor: earlier pages may already be redacted,
     so close it and reopen the source. See
     [What is refused, and why](redaction.md#what-is-refused-and-why).
+  * **An editor whose document is signed**, unless
+    `PdfElixide.Editor.allow_invalidating_signatures/1` has been called. See
+    [Signed documents](editing.md#signed-documents).
   * **An editor converted to PDF/A-1** with `PdfElixide.Compliance.convert/3`.
     The merge would raise the document's PDF version, which PDF/A-1 forbids.
     Merge first, then convert; see the [PDF/A conversion](pdf-a-conversion.md)

@@ -1322,6 +1322,7 @@ defmodule PdfElixide.UpstreamDriftTest do
 
       bytes =
         whole
+        |> Editor.allow_invalidating_signatures!()
         |> Form.flatten!()
         |> Editor.to_binary!(compress: false)
 
@@ -1333,6 +1334,7 @@ defmodule PdfElixide.UpstreamDriftTest do
 
       bytes =
         partial
+        |> Editor.allow_invalidating_signatures!()
         |> Form.flatten!(0)
         |> Editor.to_binary!(compress: false)
 

@@ -154,7 +154,7 @@ impl OpenEditor {
             })
             .collect();
 
-        let mut opened = Self {
+        Self {
             editor,
             resolved_fields: OnceLock::new(),
             pages,
@@ -180,17 +180,14 @@ impl OpenEditor {
             form_flatten: FormFlatten::default(),
             unshown: None,
             widget_titles: OnceLock::new(),
-        };
-        opened.allow_signatures_to_go();
-
-        opened
+        }
     }
 
     pub(crate) fn modified(&self) -> bool {
         self.editor.is_modified() || self.rebuild_unsaved || self.write_unpublished
     }
 
-    fn allow_signatures_to_go(&mut self) {
+    pub(crate) fn allow_signatures_to_go(&mut self) {
         self.signatures_may_go = true;
         self.editor.allow_invalidating_signatures(true);
         self.editor.allow_changes_certification_forbids(true);
@@ -572,6 +569,9 @@ impl OpenEditor {
             carried_warnings,
             ..Self::new(fresh)
         };
+
+        // What was signed is not what the replacement holds.
+        self.allow_signatures_to_go();
     }
 
     // Failed builds are not cached, so malformed trees fail consistently. The
