@@ -364,8 +364,8 @@ editor = Editor.open!("path/to/form.pdf")
 {:ok, editor} = Form.put_values(editor, [{"full_name", "Jane Doe"}, {"country", ["FR"]}])
 ```
 
-An unexpected runtime failure during application may leave earlier writes
-applied. The batch holds the editor exclusively; see
+If a value is refused while they are applied, the earlier ones are put back.
+The batch holds the editor exclusively; see
 [Concurrency](concurrency.md) for visibility to other processes.
 
 `PdfElixide.Form.update_value/3` transforms a field in place, handing `fun` the

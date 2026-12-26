@@ -269,9 +269,8 @@ defmodule PdfElixide.Form do
   written for the other names either.
 
   The editor is held exclusively while the values are applied, so concurrent
-  calls see the form before or after the batch, never partway through it. An
-  unexpected runtime failure during application may leave earlier writes
-  applied.
+  calls see the form before or after the batch, never partway through it. If a
+  value is refused while they are applied, the earlier ones are put back.
 
   A list is applied in its own order; a map is applied in `Enum` order, which is
   unspecified, so pass a list where the order matters.

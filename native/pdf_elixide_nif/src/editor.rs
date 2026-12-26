@@ -513,11 +513,14 @@ fn editor_set_form_field_values(
         }
         ensure_unlocked(editor, pairs.iter().map(|(name, _)| name.as_str()))?;
 
-        for (name, value) in pairs {
-            editor
-                .set_field_value(&name, set_value_from_nif(value))
-                .map_err(edit_err)?;
-        }
+        editor
+            .set_field_values(
+                pairs
+                    .into_iter()
+                    .map(|(name, value)| (name, set_value_from_nif(value)))
+                    .collect(),
+            )
+            .map_err(edit_err)?;
 
         Ok(atoms::ok())
     })

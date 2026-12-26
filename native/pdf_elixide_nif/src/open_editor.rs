@@ -445,6 +445,35 @@ impl OpenEditor {
         Ok(())
     }
 
+    // All or none: upstream checks a value only when it is set, against widgets a
+    // redaction may have removed since the caller's own checks.
+    pub(crate) fn set_field_values(
+        &mut self,
+        pairs: Vec<(String, FormFieldValue)>,
+    ) -> pdf_oxide::error::Result<()> {
+        let mut replaced: Vec<(String, FormFieldValue)> = Vec::with_capacity(pairs.len());
+
+        for (name, value) in pairs {
+            let before = self
+                .editor
+                .get_form_field_value(&name)?
+                .unwrap_or(FormFieldValue::None);
+
+            if let Err(e) = self.set_field_value(&name, value) {
+                for (name, before) in replaced.into_iter().rev() {
+                    if self.set_field_value(&name, before).is_err() {
+                        self.set_field_value(&name, FormFieldValue::None)?;
+                    }
+                }
+
+                return Err(e);
+            }
+            replaced.push((name, before));
+        }
+
+        Ok(())
+    }
+
     // `source_page` is `None` for the whole document.
     pub(crate) fn mark_form_flatten(&mut self, source_page: Option<usize>) {
         match source_page {
