@@ -663,6 +663,37 @@ fn holds_byte_range(doc: &PdfDocument) -> bool {
     })
 }
 
+// Whether a field written inside another object, or one below it, holds an
+// action. A scrub follows references only, so it reaches none of them.
+pub fn inline_field_acts(doc: &PdfDocument) -> bool {
+    let Ok(Some(fields)) = root_fields(doc, Strictness::Tolerant) else {
+        return false;
+    };
+
+    let mut stack: Vec<(Object, bool)> = fields.into_iter().map(|field| (field, false)).collect();
+    let mut seen = HashSet::new();
+
+    while let Some((field, below)) = stack.pop() {
+        let inline = match field.as_reference() {
+            Some(field_ref) if !seen.insert((field_ref, below)) => continue,
+            Some(_) => below,
+            None => true,
+        };
+        let Some(Object::Dictionary(dict)) = resolve(doc, &field) else {
+            continue;
+        };
+
+        if inline && (dict.contains_key("AA") || dict.contains_key("A")) {
+            return true;
+        }
+        if let Some(Object::Array(kids)) = dict.get("Kids").and_then(|raw| resolve(doc, raw)) {
+            stack.extend(kids.into_iter().map(|kid| (kid, inline)));
+        }
+    }
+
+    false
+}
+
 fn covers_bytes(doc: &PdfDocument, value: &Object) -> bool {
     resolve(doc, value)
         .as_ref()

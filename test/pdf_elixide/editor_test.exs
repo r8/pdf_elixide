@@ -3939,6 +3939,147 @@ defmodule PdfElixide.EditorTest do
     end
   end
 
+  describe "types stored as separate objects" do
+    defp redactable(subtype) do
+      RawPdf.page(
+        "BT /F1 16 Tf 110 705 Td (SECRETBODY) Tj ET",
+        "/AcroForm << /Fields [5 0 R] >>",
+        "/Annots [6 0 R]",
+        [
+          "<< /T (a) /FT /Tx /V (PRIVATE) /Kids [6 0 R] >>",
+          "<< /Type /Annot /Subtype #{subtype} /Parent 5 0 R /P 3 0 R " <>
+            "/Rect [85 685 250 745] >>",
+          "/Widget"
+        ]
+      )
+    end
+
+    @over_field %Rect{x: 70.0, y: 670.0, width: 260.0, height: 80.0}
+
+    test "a redaction refuses a page with such a form field, on every path" do
+      paths = [
+        &Editor.apply_redactions/1,
+        &Editor.to_binary/1,
+        &Editor.extract_pages(&1, [0]),
+        &Editor.merge(&1, @fonts_pdf),
+        &PdfElixide.Compliance.convert(&1, :pdf_a_2b)
+      ]
+
+      for path <- paths do
+        editor = Editor.from_binary!(redactable("7 0 R"))
+        on_exit(fn -> Editor.close(editor) end)
+        Editor.add_redaction!(editor, 0, @over_field)
+
+        assert {:error, %Error{reason: :unsupported, message: message}} = path.(editor)
+        assert message =~ "stored as a separate object, so"
+      end
+
+      # Nothing to redact, nothing to refuse.
+      editor = Editor.from_binary!(redactable("7 0 R"))
+      on_exit(fn -> Editor.close(editor) end)
+      assert {:ok, _} = Editor.to_binary(editor)
+      Editor.mark_redactions!(editor)
+      assert {:ok, _} = Editor.to_binary(editor)
+
+      editor = Editor.from_binary!(redactable("/Widget"))
+      on_exit(fn -> Editor.close(editor) end)
+      Editor.add_redaction!(editor, 0, @over_field)
+      refute Editor.to_binary!(editor, compress: false) =~ "PRIVATE"
+    end
+
+    test "a redaction refuses a mark it would pass over" do
+      source = fn subtype ->
+        RawPdf.page(
+          "BT /F1 16 Tf 110 705 Td (SECRETBODY) Tj ET",
+          "",
+          "/Annots [5 0 R]",
+          ["<< /Type /Annot /Subtype #{subtype} /Rect [85 685 250 745] >>", "/Redact"]
+        )
+      end
+
+      editor = Editor.from_binary!(source.("6 0 R"))
+      on_exit(fn -> Editor.close(editor) end)
+      assert {:error, %Error{reason: :unsupported}} = Editor.apply_redactions(editor)
+
+      editor = Editor.from_binary!(source.("/Redact"))
+      on_exit(fn -> Editor.close(editor) end)
+      assert Editor.apply_redactions!(editor).glyphs_removed > 0
+    end
+
+    test "a sanitization refuses an attachment annotation it would pass over" do
+      source = fn subtype ->
+        RawPdf.page("", "", "/Annots [5 0 R]", [
+          "<< /Type /Annot /Subtype #{subtype} /Rect [10 10 30 30] /Contents (COMMENT) " <>
+            "/FS 6 0 R >>",
+          "<< /Type /Filespec /F (secret.txt) /EF << /F 7 0 R >> >>",
+          RawPdf.stream("data", "/Type /EmbeddedFile"),
+          "/FileAttachment"
+        ])
+      end
+
+      editor = Editor.from_binary!(source.("8 0 R"))
+      on_exit(fn -> Editor.close(editor) end)
+      assert {:error, %Error{reason: :unsupported}} = Editor.sanitize(editor)
+      refute Editor.modified?(editor)
+      assert {:ok, _} = Editor.sanitize(editor, remove_embedded_files: false)
+
+      editor = Editor.from_binary!(source.("/FileAttachment"))
+      on_exit(fn -> Editor.close(editor) end)
+      Editor.sanitize!(editor)
+      refute Editor.to_binary!(editor, compress: false) =~ "COMMENT"
+    end
+
+    test "a sanitization refuses an action in a field stored inside another object" do
+      action = "/AA << /K << /S /JavaScript /JS (SECRETSCRIPT) >> >>"
+      inline = &"/AcroForm << /Fields [<< /FT /Tx /T (a) #{&1} >>] >>"
+
+      for {catalog, extra} <- [
+            {inline.(action), []},
+            {inline.("/Kids [5 0 R]"), ["<< /T (b) #{action} >>"]}
+          ] do
+        editor = Editor.from_binary!(RawPdf.page("", catalog, "", extra))
+        on_exit(fn -> Editor.close(editor) end)
+
+        assert {:error, %Error{reason: :unsupported}} = Editor.sanitize(editor)
+        refute Editor.modified?(editor)
+        assert {:ok, _} = Editor.sanitize(editor, remove_javascript: false)
+      end
+
+      editor = Editor.from_binary!(RawPdf.page("", inline.(""), "", []))
+      on_exit(fn -> Editor.close(editor) end)
+      assert {:ok, _} = Editor.sanitize(editor)
+
+      referenced = "/AcroForm << /Fields [5 0 R] >>"
+      field = "<< /FT /Tx /T (a) #{action} >>"
+      editor = Editor.from_binary!(RawPdf.page("", referenced, "", [field]))
+      on_exit(fn -> Editor.close(editor) end)
+      Editor.sanitize!(editor)
+      refute Editor.to_binary!(editor, compress: false) =~ "SECRETSCRIPT"
+    end
+
+    test "a value filled in and redacted is not written once every page is gone" do
+      editor = Editor.from_binary!(redactable("/Widget"))
+      on_exit(fn -> Editor.close(editor) end)
+
+      editor
+      |> Form.put_value!("a", "FRESH")
+      |> Editor.add_redaction!(0, @over_field)
+      |> Editor.apply_redactions!()
+
+      Editor.delete_page!(editor, 0)
+      assert {:error, %Error{reason: :unsupported, message: message}} = Editor.to_binary(editor)
+      assert message =~ "deleted every page, and"
+
+      # Without a filled value there is nothing to leave behind.
+      editor = Editor.from_binary!(redactable("/Widget"))
+      on_exit(fn -> Editor.close(editor) end)
+      Editor.add_redaction!(editor, 0, @over_field)
+      Editor.apply_redactions!(editor)
+      Editor.delete_page!(editor, 0)
+      refute Editor.to_binary!(editor, compress: false) =~ "PRIVATE"
+    end
+  end
+
   describe "sanitize/1,2" do
     test "strips metadata, JavaScript and embedded files" do
       editor = Editor.open!(@sanitize_pdf)

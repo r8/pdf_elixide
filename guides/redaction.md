@@ -156,6 +156,9 @@ it out. Nothing is written.
     define, and composite fonts other than horizontal Identity-H. This refuses
     the page wherever the region is.
   * **Content that cannot be read** without guessing.
+  * **A form field or redaction mark whose type is stored as a separate object**,
+    on a page to redact. Few producers write this. Unlike the others it is found
+    before anything is redacted.
 
 The error names what the region covers. Make the region smaller if it reached
 that content by accident. If the content itself is confidential, redact the
@@ -185,13 +188,17 @@ new editor.
 
 ### Refused by `sanitize/1,2`
 
-An `/Info` value stored as an indirect object, when sanitizing with
-`:scrub_metadata`. `PdfElixide.Editor.sanitize/1` returns
-`{:error, %PdfElixide.Error{reason: :unsupported}}` and changes nothing, because
-the value would stay readable in the written file. Sanitize with
-`scrub_metadata: false` to strip JavaScript and attachments anyway, or rewrite the
-document's metadata before sanitizing. Most producers write `/Info` values
-inline, where this does not arise.
+`PdfElixide.Editor.sanitize/1` returns
+`{:error, %PdfElixide.Error{reason: :unsupported}}` without changes if an
+enabled option cannot reach the content it should remove.
+
+  * `:scrub_metadata` refuses indirect `/Info` values. Rewrite the metadata first
+    or pass `scrub_metadata: false`.
+  * `:remove_javascript` refuses actions in inline form fields or their descendants.
+  * `:remove_embedded_files` refuses attachment annotations with an indirect type.
+
+Disable the affected option to sanitize the rest. The content covered by that
+option will remain.
 
 ### Refused on the write afterwards
 
@@ -207,6 +214,10 @@ signatures means keeping its original bytes. See
 **A write with `garbage_collect: false`**, after a redaction, with one pending,
 or after a sanitization. Scripts, metadata, form values and annotations are only
 dropped from the file when the write collects what nothing references.
+
+**Any full rewrite once every page has been deleted**, if a form field was filled
+in and a redaction was marked or applied on the same editor. The value could stay
+readable in the file.
 
 ## Sanitizing
 
@@ -239,8 +250,8 @@ Editor.close(editor)
 works: attaching *after* a sanitize writes the new file and none of what was
 removed. See [Attachments](editing.md#attachments).
 
-The write that follows records the time in the document information's
-modification date, and nothing else.
+The write that follows leaves the document information empty, except that a
+document which had no modification date is given one: the time of the write.
 
 ## Verifying
 
