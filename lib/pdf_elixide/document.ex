@@ -1232,16 +1232,14 @@ defmodule PdfElixide.Document do
 
   `:halt` is not a general corruption detector, though: almost every damaged
   page degrades to empty text rather than an error — an undecodable content
-  stream, missing fonts, a scan with no text layer and an undecryptable
-  document all extract as `""`. All it can catch is a page whose page-tree entry
-  does not resolve at all — the same page every other whole-document call
-  fails on, as the "When a page cannot be read" section of
-  `PdfElixide.Document` describes. Nor do those conditions leave a warning
-  behind: neither `structured_warnings/1` nor
-  `PdfElixide.Logging.structured_warnings/0` records them, and only
-  `PdfElixide.Logging` capture makes them visible. The one exception is a
-  page whose object ran into the end of the file before it could be read: it
-  extracts as `""` *and* records an `:eof_premature` warning on the document.
+  stream, missing fonts and a scan with no text layer all extract as `""`. What
+  it catches is a page whose page-tree entry does not resolve at all — the same
+  page every other whole-document call fails on, as the "When a page cannot be
+  read" section of `PdfElixide.Document` describes — and a document opened
+  without its password, which fails with `:encrypted`. A content stream that
+  cannot be decoded, or an object cut off by the end of the file, also records a
+  warning in `structured_warnings/1`; for other causes, turn on
+  `PdfElixide.Logging` capture.
 
   ## Layer and ink filtering is exclusive with the other options
 

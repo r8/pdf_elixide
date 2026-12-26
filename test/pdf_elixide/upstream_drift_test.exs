@@ -375,6 +375,13 @@ defmodule PdfElixide.UpstreamDriftTest do
   end
 
   describe "has_text_layer on a document that cannot be decrypted" do
+    test "answers true where text/1 answers :encrypted" do
+      doc = open(@encrypted_pdf)
+
+      assert {:ok, true} = Page.has_text_layer(Document.page!(doc, 0))
+      assert {:error, %Error{reason: :encrypted}} = Document.text(doc, 0)
+    end
+
     test "answers true once authenticated too, for the ordinary reason" do
       doc = open(@encrypted_pdf, password: "secret")
 

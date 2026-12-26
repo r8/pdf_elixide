@@ -16,6 +16,7 @@ defmodule PdfElixide.StructuredTest do
   @structured_pdf Path.join(@fixtures, "structured.pdf")
   @sample_pdf Path.join(@fixtures, "sample.pdf")
   @extraction_pdf Path.join(@fixtures, "extraction.pdf")
+  @encrypted_pdf Path.join(@fixtures, "encrypted.pdf")
 
   # Pages of @structured_pdf.
   @columns 0
@@ -138,6 +139,10 @@ defmodule PdfElixide.StructuredTest do
 
       assert [{:header, "Running header artifact"}, {:body, _}] =
                Enum.map(page.regions, &{&1.kind, &1.text})
+    end
+
+    test "an encrypted document opened without its password is an error" do
+      assert {:error, %Error{reason: :encrypted}} = Document.structured(open(@encrypted_pdf), 0)
     end
   end
 
