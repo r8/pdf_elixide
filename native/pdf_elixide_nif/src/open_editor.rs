@@ -15,7 +15,7 @@ use rustler::NifResult;
 
 use crate::{
     form_tree::{self, Resolved, Signing, Widget},
-    merge::MergeError,
+    merge::{Incoming, MergeError},
     metadata::{read_metadata, to_document_info, MetadataNif},
     pages::read_crop_box,
 };
@@ -498,18 +498,20 @@ impl OpenEditor {
 
     // Normalize imported pages through a snapshot so later page operations treat
     // them as ordinary pages.
-    pub(crate) fn merge(&mut self, incoming: &[u8]) -> Result<(), MergeError> {
+    pub(crate) fn merge(&mut self, bytes: &[u8], incoming: &Incoming) -> Result<(), MergeError> {
         // A page-less snapshot reopens by scanning, which finds deleted pages.
         let count = self.pages.len();
         if count == 0 {
             return Err(MergeError::NoPages);
         }
         self.check_span(0, count - 1)?;
+        // Before the snapshot, which carries out marked redactions for good.
+        incoming.ensure_forms_stay_apart(self.editor.source(), &self.source_pages())?;
 
         self.rebuild(Rebuild::Merge, |mut scratch| {
             scratch.allow_invalidating_signatures(true);
             scratch.allow_changes_certification_forbids(true);
-            let expected = count + scratch.merge_from_bytes(incoming)?;
+            let expected = count + scratch.merge_from_bytes(bytes)?;
             let fresh = DocumentEditor::from_bytes(scratch.save_to_bytes()?)?;
 
             let got = fresh.current_page_count();
@@ -1072,7 +1074,7 @@ mod tests {
         let mut editor = open("flatten_root_resources.pdf");
         editor.flatten_forms().expect("forms marked");
 
-        assert!(editor.merge(b"not a pdf").is_err());
+        assert!(editor.merge(b"not a pdf", &Incoming::default()).is_err());
         assert!(editor.all_flatten_warnings().is_empty());
 
         editor.save_to_bytes().expect("editor writes");

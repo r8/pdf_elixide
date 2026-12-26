@@ -214,7 +214,34 @@ struct Row {
     options: Option<usize>,
 }
 
+// How a field with widgets is laid out, to tell whether a merge changed it.
+#[derive(Debug, Eq, Hash, PartialEq)]
+pub struct FieldRow {
+    pub name: String,
+    pub widgets: usize,
+    // Of those, the ones on a page.
+    pub placed: usize,
+}
+
 impl Resolved {
+    // `fields` are the ones this was resolved with.
+    pub fn placed_rows(&self, fields: &[FormField]) -> Vec<FieldRow> {
+        fields
+            .iter()
+            .enumerate()
+            .map(|(row, field)| {
+                let widgets = self.row_widgets(row);
+
+                FieldRow {
+                    name: field.full_name.clone(),
+                    widgets: widgets.len(),
+                    placed: widgets.iter().filter(|w| w.page.is_some()).count(),
+                }
+            })
+            .filter(|row| row.widgets > 0)
+            .collect()
+    }
+
     pub fn is_signature(&self, name: &str) -> bool {
         self.signatures.contains(name)
     }

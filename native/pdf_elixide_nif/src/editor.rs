@@ -726,17 +726,17 @@ fn merge_incoming(
 ) -> NifResult<Atom> {
     resource.editor.with_read(|_| Ok(()))?;
     let bytes = load()?;
-    let has_pages = warnings::drained(|| merge::has_pages(&bytes).map_err(Into::into))?;
+    let incoming = warnings::drained(|| merge::inspect(&bytes).map_err(Into::into))?;
 
     resource.editor.with_lock(|editor| {
         // Nothing to merge rewrites nothing, so no editor state can refuse it.
-        if !has_pages {
+        if !incoming.has_pages {
             return Ok(atoms::ok());
         }
 
         ensure_merge_keeps_pdf_a_1(editor)?;
         ensure_signatures_may_go(editor, "Merging into")?;
-        editor.merge(&bytes)?;
+        editor.merge(&bytes, &incoming)?;
 
         Ok(atoms::ok())
     })
@@ -780,6 +780,29 @@ impl From<MergeError> for rustler::Error {
                      Nothing has been merged."
                 ),
             ),
+            MergeError::LinksToPage { page } => tagged_err(
+                atoms::unsupported(),
+                format!(
+                    "Page {page} of the document to merge has a link or action that goes to \
+                     another of its pages, or to a named destination, and a merge would \
+                     break it. Nothing has been merged."
+                ),
+            ),
+            MergeError::ActsOnFields => tagged_err(
+                atoms::unsupported(),
+                "One of the two documents has an action that resets, submits, imports or \
+                 hides form fields, and once merged it would act on the other's fields as \
+                 well. Nothing has been merged.",
+            ),
+            MergeError::SplitsField { name } => tagged_err(
+                atoms::unsupported(),
+                format!(
+                    "The form field '{name}' of the document to merge appears on several \
+                     pages, and a merge would split it into separate fields. Nothing has \
+                     been merged."
+                ),
+            ),
+            MergeError::Form(e) => e,
             MergeError::Page(e) => e.into(),
             MergeError::Upstream(e) => to_nif_err(e),
         }

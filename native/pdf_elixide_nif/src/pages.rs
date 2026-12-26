@@ -1,10 +1,13 @@
 // Page lookups shared by the document, the editor and the renderer.
 
-use std::collections::HashSet;
+use std::{
+    collections::{HashMap, HashSet},
+    ops::ControlFlow,
+};
 
 use pdf_oxide::{
     error::{Error, Result},
-    object::Object,
+    object::{Object, ObjectRef},
     PdfDocument,
 };
 use rustler::NifResult;
@@ -65,7 +68,11 @@ pub(crate) fn read_crop_box(doc: &PdfDocument, page_index: usize) -> Result<Opti
 
 const INHERITABLE: [&str; 4] = ["Resources", "MediaBox", "CropBox", "Rotate"];
 
-pub fn has_inherited_page_attributes(doc: &PdfDocument) -> bool {
+// Visits each page-tree node once, in document order, until `visit` says to stop.
+fn walk_page_tree(
+    doc: &PdfDocument,
+    mut visit: impl FnMut(Option<ObjectRef>, &HashMap<String, Object>) -> ControlFlow<()>,
+) {
     let root = doc.catalog().ok().and_then(|catalog| {
         catalog
             .as_dict()
@@ -76,10 +83,9 @@ pub fn has_inherited_page_attributes(doc: &PdfDocument) -> bool {
     let mut seen = HashSet::new();
 
     while let Some(node) = pending.pop() {
-        if let Some(node_ref) = node.as_reference() {
-            if !seen.insert(node_ref) {
-                continue;
-            }
+        let node_ref = node.as_reference();
+        if node_ref.is_some_and(|node_ref| !seen.insert(node_ref)) {
+            continue;
         }
 
         let Ok(node) = doc.resolve_object(&node) else {
@@ -88,18 +94,44 @@ pub fn has_inherited_page_attributes(doc: &PdfDocument) -> bool {
         let Some(dict) = node.as_dict() else {
             continue;
         };
-        let Some(kids) = dict
+        if visit(node_ref, dict).is_break() {
+            return;
+        }
+
+        if let Some(kids) = dict
             .get("Kids")
             .and_then(|kids| doc.resolve_object(kids).ok())
-        else {
-            continue;
-        };
-
-        if INHERITABLE.iter().any(|key| dict.contains_key(*key)) {
-            return true;
+        {
+            pending.extend(kids.as_array().into_iter().flatten().rev().cloned());
         }
-        pending.extend(kids.as_array().into_iter().flatten().cloned());
     }
+}
 
-    false
+pub fn has_inherited_page_attributes(doc: &PdfDocument) -> bool {
+    let mut inherited = false;
+    walk_page_tree(doc, |_, dict| {
+        inherited =
+            dict.contains_key("Kids") && INHERITABLE.iter().any(|key| dict.contains_key(*key));
+
+        if inherited {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
+
+    inherited
+}
+
+pub(crate) fn page_refs(doc: &PdfDocument) -> Vec<ObjectRef> {
+    let mut pages = Vec::new();
+    walk_page_tree(doc, |node_ref, dict| {
+        if !dict.contains_key("Kids") {
+            pages.extend(node_ref);
+        }
+
+        ControlFlow::Continue(())
+    });
+
+    pages
 }

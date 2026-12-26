@@ -63,8 +63,14 @@ Repeated merges become more expensive as the combined document grows.
 ### What a merge keeps
 
 Merged pages keep their content, rotation, page boxes, annotations and layers,
-including fonts and images they take from the other document's page tree. Links
-between merged pages keep working, and form fields stay fillable.
+including fonts and images they take from the other document's page tree. Web
+links and links within one page keep working, and form fields stay fillable. A
+document whose links go from one page to another is refused; see
+[When a merge is refused](#when-a-merge-is-refused).
+
+Scripts on merged pages and fields come along too, and act on the combined
+document. Remove them first with `PdfElixide.Editor.sanitize/2` if they should
+not.
 
 What belongs to the other document as a whole is not carried: its bookmarks,
 document information, and the structure tree of a tagged document. The merged
@@ -99,6 +105,18 @@ is left as it was unless the entry says otherwise:
     Merge first, then convert; see the [PDF/A conversion](pdf-a-conversion.md)
     guide.
 
+  * **A document whose pages link to each other**, or to a named destination,
+    such as one with a clickable table of contents. The merge would break those
+    links. To merge it without them, take it
+    [one page at a time](#merging-a-document-that-is-refused).
+  * **A document with a form field that appears on several pages.** The merge
+    would split it into separate fields. A form whose fields are spread over
+    several pages, each on one, merges as usual.
+  * **Form actions that would reach the other document's fields.** When both
+    documents have form fields, an action in either that submits, resets or
+    imports the whole form, or that names a field the other document also has, is
+    refused.
+
 Merging a document with no pages changes nothing and succeeds.
 
 A document that needs a password returns
@@ -106,6 +124,24 @@ A document that needs a password returns
 password, write it with `PdfElixide.Editor.to_binary/2`, and merge the result
 with `PdfElixide.Editor.merge_binary/2`. An encrypted document that opens without
 a password can be merged directly.
+
+### Merging a document that is refused
+
+Extracting each page to a document of its own and merging those gives up what
+connects the pages: links between them stop working, and a form field shown on
+several pages becomes one field per page.
+
+```elixir
+source = Editor.open!("path/to/manual.pdf")
+last = Editor.page_count!(source) - 1
+
+for index <- 0..last do
+  page = Editor.extract_pages!(source, [index])
+  Editor.merge_binary!(editor, page)
+end
+
+Editor.close(source)
+```
 
 ### Taking only some pages from another document
 
