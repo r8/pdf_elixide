@@ -291,18 +291,9 @@ annotations, links, outline and tagging — replaced by one picture per page.
 Visible content remains readable in the pixels, so rasterization cannot
 redact it.
 
-**It does not preserve the original's page geometry.** Look at one before you
-adopt it:
-
-  * every page comes back **US Letter**, 612 × 792 points, whatever the source
-    page measured — a 200 × 200 pt page and an A4 page both become Letter;
-  * the rendered page is scaled into a **one-inch margin** on all four sides and
-    centered, so a full-bleed original ends up as a smaller picture with a white
-    border around it;
-  * page rotation is baked into the pixels and `/Rotate` resets to `0`.
-
-To preserve page sizes, render the pages with `PdfElixide.Document.render/3`
-and assemble them with a tool that lets you set the page box.
+Each output page is the size of the page as displayed, and the image covers it
+edge to edge. Page rotation is baked into the pixels and `/Rotate` resets to
+`0`. The document information, such as the title and author, is carried over.
 
 Memory grows with page count and compressed image size. Scanned or photographic
 pages typically cost more memory than text pages at the same DPI. The fixed

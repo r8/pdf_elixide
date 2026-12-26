@@ -1001,9 +1001,9 @@ defmodule PdfElixide.Document do
   Removes the text layer, fields, annotations, links, outline and tagging.
   Visible content remains in the pixels, so this is not redaction.
 
-  **Every output page is US Letter with one-inch margins.** Source page sizes
-  are not preserved; rotation is baked into the image and `/Rotate` resets to
-  `0`.
+  Each output page is the size of the page as displayed. Rotation is baked into
+  the image and `/Rotate` resets to `0`. The document information (title, author
+  and so on) is carried over.
 
   Memory grows with page count and compressed image size; the size limit applies
   per page. See "Rasterizing a whole document" in the
