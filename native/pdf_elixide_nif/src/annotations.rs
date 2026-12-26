@@ -134,6 +134,10 @@ pub enum LinkActionNif {
     Uri(String),
     Goto(LinkDestinationNif),
     GotoRemote(String, Option<LinkDestinationNif>),
+    Launch(Option<String>),
+    Named(String),
+    Javascript(String),
+    SubmitForm(Option<String>),
     Other(String),
 }
 
@@ -148,12 +152,12 @@ impl From<LinkAction> for LinkActionNif {
                 LinkActionNif::GotoRemote(file, destination.map(Into::into))
             }
             LinkAction::GoToEmbedded { .. } => other("GoToE"),
-            LinkAction::Launch { .. } => other("Launch"),
+            LinkAction::Launch { file } => LinkActionNif::Launch(file),
             LinkAction::Thread { .. } => other("Thread"),
-            LinkAction::Named(_) => other("Named"),
-            LinkAction::JavaScript(_) => other("JavaScript"),
+            LinkAction::Named(name) => LinkActionNif::Named(name),
+            LinkAction::JavaScript(script) => LinkActionNif::Javascript(script),
             LinkAction::Hide { .. } => other("Hide"),
-            LinkAction::SubmitForm { .. } => other("SubmitForm"),
+            LinkAction::SubmitForm { url, .. } => LinkActionNif::SubmitForm(url),
             LinkAction::ResetForm { .. } => other("ResetForm"),
             LinkAction::ImportData { .. } => other("ImportData"),
             LinkAction::SetOcgState { .. } => other("SetOCGState"),

@@ -55,12 +55,23 @@ defmodule PdfElixide.Document.Annotation do
     * `{:uri, url}` — open a web URL.
     * `{:goto, destination}` — jump to a destination in this document.
     * `{:goto_remote, file, destination | nil}` — jump into another file.
+    * `{:launch, file | nil}` — open a file or start an application.
+    * `{:named, name}` — a viewer command such as `"NextPage"`.
+    * `{:javascript, script}` — run a script.
+    * `{:submit_form, url | nil}` — send the form's data to a URL.
     * `{:other, action_type}` — any other action, carrying its `/S` name.
+
+  Every value is what the document says. Treat a file name, URL or script from
+  an untrusted document as untrusted input.
   """
   @type action ::
           {:uri, String.t()}
           | {:goto, destination()}
           | {:goto_remote, file :: String.t(), destination() | nil}
+          | {:launch, file :: String.t() | nil}
+          | {:named, String.t()}
+          | {:javascript, script :: String.t()}
+          | {:submit_form, url :: String.t() | nil}
           | {:other, action_type :: String.t()}
 
   @typedoc """

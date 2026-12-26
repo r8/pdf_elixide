@@ -25,6 +25,7 @@ defmodule PdfElixide.DocumentTest do
   alias PdfElixide.Document.XmpMetadata
   alias PdfElixide.Error
   alias PdfElixide.Geometry.Rect
+  alias PdfElixide.RawPdf
   alias PdfElixide.Warning
 
   @fixtures Path.join([__DIR__, "..", "fixtures"])
@@ -3752,6 +3753,30 @@ defmodule PdfElixide.DocumentTest do
       assert text.flags.print
       refute text.flags.hidden
       assert text.flags.raw == 4
+    end
+
+    test "decodes link actions that open files, run commands or submit forms" do
+      links = [
+        {"/S /Launch /F (setup.exe)", {:launch, "setup.exe"}},
+        {"/S /Launch", {:launch, nil}},
+        {"/S /Named /N /NextPage", {:named, "NextPage"}},
+        {"/S /JavaScript /JS (app.beep\\(0\\);)", {:javascript, "app.beep(0);"}},
+        {"/S /SubmitForm /F (https://example.com/form)",
+         {:submit_form, "https://example.com/form"}},
+        {"/S /SubmitForm", {:submit_form, nil}},
+        {"/S /ResetForm", {:other, "ResetForm"}}
+      ]
+
+      annots =
+        Enum.map_join(links, " ", fn {action, _} ->
+          "<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A << #{action} >> >>"
+        end)
+
+      doc = Document.from_binary!(RawPdf.page("", "", "/Annots [#{annots}]", []))
+      on_exit(fn -> Document.close(doc) end)
+
+      assert Enum.map(Document.annotations!(doc, 0), & &1.action) ==
+               Enum.map(links, &elem(&1, 1))
     end
 
     test "decodes a link annotation's URI action" do
