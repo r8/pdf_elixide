@@ -123,44 +123,37 @@ defmodule PdfElixide.PathContractTest do
       assert doc.page_count == 3
     end
 
-    test "Editor.save/3 refuses an incremental save of one in place", %{tmp_dir: tmp_dir} do
+    test "Editor.save/3 saves one incrementally in place", %{tmp_dir: tmp_dir} do
       path = Path.join(tmp_dir, @bad_name)
       File.cp!(@valid_pdf, path)
       original = File.read!(path)
 
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.open!(path) |> Editor.save(path, incremental: true)
+      assert {:ok, %Editor{}} =
+               Editor.open!(path)
+               |> Editor.set_title!("New")
+               |> Editor.save(path, incremental: true)
 
-      assert message =~ "not valid UTF-8"
-      assert File.read!(path) == original
+      written = File.read!(path)
+      assert String.starts_with?(written, original)
+      assert byte_size(written) > byte_size(original)
+      assert Document.metadata!(Document.open!(path)).title == "New"
     end
 
-    test "Editor.save/3 does not append to a file with the U+FFFD name", %{tmp_dir: tmp_dir} do
+    test "an incremental save appends to it, not to a file with the U+FFFD name",
+         %{tmp_dir: tmp_dir} do
       path = Path.join(tmp_dir, @bad_name)
       decoy = Path.join(tmp_dir, "\uFFFD.pdf")
       out = Path.join(tmp_dir, "out.pdf")
       File.cp!(@valid_pdf, path)
       File.cp!(@mergeable_pdf, decoy)
-      decoy_bytes = File.read!(decoy)
 
-      assert {:error, %Error{reason: :unsupported}} =
-               Editor.open!(path) |> Editor.save(out, incremental: true)
+      assert {:ok, %Editor{}} =
+               Editor.open!(path)
+               |> Editor.set_title!("New")
+               |> Editor.save(out, incremental: true)
 
-      refute File.exists?(out)
-      assert File.read!(decoy) == decoy_bytes
-    end
-
-    test "the incremental refusal names the path rather than the pending edits",
-         %{tmp_dir: tmp_dir} do
-      path = Path.join(tmp_dir, @bad_name)
-      File.cp!(@valid_pdf, path)
-      editor = Editor.open!(path) |> Editor.delete_page!(0)
-
-      assert {:error, %Error{reason: :unsupported, message: message}} =
-               Editor.save(editor, Path.join(tmp_dir, "out.pdf"), incremental: true)
-
-      assert message =~ "not valid UTF-8"
-      refute message =~ "page deletions"
+      assert String.starts_with?(File.read!(out), File.read!(@valid_pdf))
+      assert File.read!(decoy) == File.read!(@mergeable_pdf)
     end
 
     test "Editor.save/3 rewrites one in place", %{tmp_dir: tmp_dir} do
