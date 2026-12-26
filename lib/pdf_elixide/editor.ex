@@ -1650,24 +1650,14 @@ defmodule PdfElixide.Editor do
 
   @doc group: "Redaction"
   @doc """
-  Strips document-level metadata, JavaScript and embedded files, and returns a
-  `PdfElixide.SanitizeReport`.
+  Removes metadata, scripts, automatic actions and attachments immediately,
+  and returns a `PdfElixide.SanitizeReport`. Use `apply_redactions/1,2` to
+  remove page text.
 
-  **Page content is left as it is.** Use `apply_redactions/1,2` to remove words
-  from a page. The only annotations removed are those that carry a file.
-
-  Like `apply_redactions/1,2` this takes effect immediately and cannot be
-  undone, and an incremental save is refused afterwards: the update would leave
-  the removed content readable.
-
-  `garbage_collect: false` on `save/3` or `to_binary/2` is refused afterwards
-  with `{:error, %PdfElixide.Error{reason: :unsupported}}`: a full rewrite with
-  garbage collection is required to remove the scrubbed objects.
-
-  With `:scrub_metadata`, an indirect `/Info` value returns
-  `{:error, %PdfElixide.Error{reason: :unsupported}}` without changes. Use
-  `scrub_metadata: false` to strip the rest, or rewrite the metadata first.
-  See [Refused by `sanitize/1,2`](guides/redaction.md#refused-by-sanitize-1-2).
+  Sanitizing is irreversible and requires a full rewrite with garbage
+  collection. Unreachable metadata, form actions or attachments return
+  `{:error, %PdfElixide.Error{reason: :unsupported}}` without changes. See
+  [Refused by `sanitize/1,2`](guides/redaction.md#refused-by-sanitize-1-2).
 
   ## Options
 

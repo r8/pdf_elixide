@@ -17,7 +17,7 @@ use crate::{
     form_tree::{self, Resolved, Signing, Widget},
     merge::{Incoming, MergeError},
     metadata::{read_metadata, to_document_info, MetadataNif},
-    pages::read_crop_box,
+    pages::{indirect_subtypes, read_crop_box, removes_marked_content},
 };
 
 // Upstream's editor plus the mirrors that compensate for what it keeps private
@@ -270,6 +270,38 @@ impl OpenEditor {
         Ok(())
     }
 
+    // Upstream reads an annotation's `/Subtype` only where it stands, so it would
+    // pass over the mark, or leave the field of a widget it removes.
+    pub(crate) fn ensure_redactions_seen(
+        &self,
+        mut indices: impl Iterator<Item = usize>,
+        every_mark: bool,
+    ) -> pdf_oxide::error::Result<()> {
+        let source = self.editor.source();
+        let unseen = indices.any(|index| {
+            let Some(page) = self.pages.get(index).map(|page| page.source) else {
+                return false;
+            };
+            let queued = self.redaction_regions.contains(&page);
+            let marked = every_mark || self.editor.is_page_marked_for_redaction(index);
+
+            (queued || (marked && removes_marked_content(source, page)))
+                && indirect_subtypes(source, page)
+                    .iter()
+                    .any(|subtype| subtype == "Widget" || subtype == "Redact")
+        });
+        if unseen {
+            return Err(pdf_oxide::Error::Unsupported(
+                "a page to redact has a form field or a redaction mark whose type is stored \
+                 as a separate object, so its content could stay readable. Nothing has been \
+                 redacted"
+                    .to_string(),
+            ));
+        }
+
+        Ok(())
+    }
+
     fn prepare_write(&mut self, options: &SaveOptions) -> pdf_oxide::error::Result<()> {
         self.ensure_no_refused_pass()?;
 
@@ -282,6 +314,8 @@ impl OpenEditor {
         // Neither an update nor a write refused for its signatures redacts.
         let rewrites = !options.incremental && (self.signatures_may_go || !self.signing().kept);
         if rewrites {
+            self.ensure_redactions_seen(0..self.pages.len(), false)?;
+            self.ensure_fill_can_be_collected()?;
             self.record_implicit_pass(0..self.pages.len());
         }
 
@@ -326,11 +360,23 @@ impl OpenEditor {
         Ok(())
     }
 
-    // A filled field gets an appearance on the write that redacts its widget
-    // away, leaving the value in an object nothing refers to. A page-less
-    // document reopens by scanning, which would find its deleted pages.
+    // Redacting a filled widget can orphan its value and appearance.
     fn leaves_orphans(&self) -> bool {
-        self.filled && self.redacting && !self.pages.is_empty()
+        self.filled && self.redacting
+    }
+
+    // Reopening a page-less document can recover the deleted pages.
+    fn ensure_fill_can_be_collected(&self) -> pdf_oxide::error::Result<()> {
+        if self.leaves_orphans() && self.pages.is_empty() {
+            return Err(pdf_oxide::Error::Unsupported(
+                "this editor has filled in form fields, redacted and then deleted every \
+                 page, and the values could stay readable in the file. Nothing has been \
+                 written"
+                    .to_string(),
+            ));
+        }
+
+        Ok(())
     }
 
     // A second write drops the orphaned objects. It must collect garbage whatever
@@ -531,6 +577,8 @@ impl OpenEditor {
         transform: impl FnOnce(DocumentEditor) -> Result<(T, DocumentEditor), E>,
     ) -> Result<T, E> {
         self.ensure_no_refused_pass()?;
+
+        self.ensure_redactions_seen(0..self.pages.len(), false)?;
 
         let every_page: Vec<usize> = (0..self.pages.len()).collect();
         let written = self.write_warnings().to_vec();
@@ -748,6 +796,7 @@ impl OpenEditor {
     // repeated index would reach upstream, which writes the page twice.
     pub(crate) fn extract_pages(&mut self, pages: &[usize]) -> Result<Vec<u8>, PageError> {
         self.ensure_no_refused_pass()?;
+        self.ensure_redactions_seen(pages.iter().copied(), false)?;
         self.record_implicit_pass(pages.iter().copied());
         let bytes = self.editor.extract_pages_to_bytes(pages)?;
 

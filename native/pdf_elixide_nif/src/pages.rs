@@ -135,3 +135,47 @@ pub(crate) fn page_refs(doc: &PdfDocument) -> Vec<ObjectRef> {
 
     pages
 }
+
+fn annotations(doc: &PdfDocument, page_index: usize) -> Vec<Object> {
+    doc.get_page(page_index)
+        .ok()
+        .as_ref()
+        .and_then(Object::as_dict)
+        .and_then(|page| page.get("Annots"))
+        .and_then(|annots| doc.resolve_object(annots).ok())
+        .and_then(|annots| annots.as_array().cloned())
+        .into_iter()
+        .flatten()
+        .filter_map(|annot| doc.resolve_object(&annot).ok())
+        .collect()
+}
+
+fn subtype(doc: &PdfDocument, annot: &Object) -> Option<String> {
+    let subtype = annot.as_dict()?.get("Subtype")?;
+
+    doc.resolve_object(subtype)
+        .ok()?
+        .as_name()
+        .map(str::to_string)
+}
+
+// The types of a page's annotations that keep theirs in a separate object.
+pub(crate) fn indirect_subtypes(doc: &PdfDocument, page_index: usize) -> Vec<String> {
+    annotations(doc, page_index)
+        .iter()
+        .filter(|annot| {
+            annot
+                .as_dict()
+                .and_then(|dict| dict.get("Subtype"))
+                .is_some_and(|subtype| subtype.as_reference().is_some())
+        })
+        .filter_map(|annot| subtype(doc, annot))
+        .collect()
+}
+
+// Whether the page has a `/Redact` annotation for a redaction to carry out.
+pub(crate) fn removes_marked_content(doc: &PdfDocument, page_index: usize) -> bool {
+    annotations(doc, page_index)
+        .iter()
+        .any(|annot| subtype(doc, annot).as_deref() == Some("Redact"))
+}

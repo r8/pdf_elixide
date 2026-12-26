@@ -10,8 +10,10 @@ use crate::{
     color::RgbNif,
     editor::{ensure_editor_page_in_range, redaction_corners},
     error::{edit_err, tagged_err},
+    form_tree::inline_field_acts,
     geometry::RectNif,
     open_editor::OpenEditor,
+    pages::indirect_subtypes,
     resource::EditorResource,
 };
 
@@ -290,6 +292,9 @@ fn editor_apply_redactions(
 
     resource.editor.with_lock(|editor| {
         ensure_first_pass(editor)?;
+        editor
+            .ensure_redactions_seen(0..editor.visible_page_count(), true)
+            .map_err(edit_err)?;
         editor.begin_redaction();
         let retried_alike = options.are_a_writes();
 
@@ -309,6 +314,45 @@ fn editor_apply_redactions(
     })
 }
 
+const ATTACHMENT_SUBTYPES: [&str; 6] = [
+    "FileAttachment",
+    "Sound",
+    "Movie",
+    "Screen",
+    "RichMedia",
+    "3D",
+];
+
+// The scrub follows references to fields, and reads an annotation's `/Subtype`
+// only where it stands, so it would pass over these and report success.
+fn ensure_scrub_reaches(editor: &OpenEditor, scripts: bool, embedded_files: bool) -> NifResult<()> {
+    if scripts && inline_field_acts(editor.source()) {
+        return Err(tagged_err(
+            atoms::unsupported(),
+            "This document stores a form field with an action inside another object, where \
+             a scrub does not reach it. Nothing has been removed. Sanitize with \
+             remove_javascript: false to strip the rest.",
+        ));
+    }
+
+    let unseen = embedded_files
+        && editor.source_pages().into_iter().any(|page| {
+            indirect_subtypes(editor.source(), page)
+                .iter()
+                .any(|subtype| ATTACHMENT_SUBTYPES.contains(&subtype.as_str()))
+        });
+    if unseen {
+        return Err(tagged_err(
+            atoms::unsupported(),
+            "This document has an attachment annotation whose type is stored as a separate \
+             object, so its name and comment would stay in the file. Nothing has been \
+             removed. Sanitize with remove_embedded_files: false to strip the rest.",
+        ));
+    }
+
+    Ok(())
+}
+
 #[rustler::nif(schedule = "DirtyCpu")]
 fn editor_sanitize(
     resource: ResourceArc<EditorResource>,
@@ -316,12 +360,14 @@ fn editor_sanitize(
 ) -> NifResult<SanitizeReportNif> {
     options.validate()?;
     let scrub_metadata = options.scrub_metadata;
+    let remove_javascript = options.remove_javascript;
     let remove_embedded_files = options.remove_embedded_files;
 
     resource.editor.with_lock(|editor| {
         if scrub_metadata {
             ensure_info_is_direct(editor)?;
         }
+        ensure_scrub_reaches(editor, remove_javascript, remove_embedded_files)?;
 
         let report = editor.sanitize_document(options.into()).map_err(edit_err)?;
 
