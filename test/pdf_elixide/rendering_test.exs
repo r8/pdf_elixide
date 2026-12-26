@@ -599,6 +599,18 @@ defmodule PdfElixide.RenderingTest do
       assert String.trim(Document.text!(rasterized, 0)) == ""
     end
 
+    test "keeps the page size, with the image covering it" do
+      small = Document.open!(@render_layers_pdf)
+      on_exit(fn -> Document.close(small) end)
+
+      flat = small |> Document.rasterize!(dpi: 72) |> Document.from_binary!()
+      on_exit(fn -> Document.close(flat) end)
+
+      box = flat |> Document.page!(0) |> Page.media_box!()
+      assert box == small |> Document.page!(0) |> Page.media_box!()
+      assert [%{bbox: ^box}] = Document.images!(flat, 0)
+    end
+
     test "bakes page rotation into the pixels and resets /Rotate" do
       turned = Document.open!(@rotation_pdf)
       on_exit(fn -> Document.close(turned) end)
