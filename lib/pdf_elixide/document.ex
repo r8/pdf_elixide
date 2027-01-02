@@ -107,9 +107,9 @@ defmodule PdfElixide.Document do
   ## Page boxes and the coordinate origin
 
   Raw page coordinates use PDF points with y increasing upward. Page boxes are
-  unrotated and inherit from the nearest declaring ancestor. Text
-  extractors omit cropped-away runs. See
-  [Page geometry](guides/page-geometry.md) for origins, inheritance and cropping.
+  unrotated and inherit from the nearest declaring ancestor. See
+  [Page geometry](guides/page-geometry.md) for how cropping and clipping
+  affect text extraction.
 
   ## Rotated pages and extracted geometry
 

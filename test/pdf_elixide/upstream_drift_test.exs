@@ -663,7 +663,6 @@ defmodule PdfElixide.UpstreamDriftTest do
       assert Document.search!(doc, "Slugline") == []
     end
 
-    # chars/2 does not share that boundary.
     test "chars/2 omits the cropped-away glyphs too" do
       doc = open(@cropped_text_pdf)
       text = Document.chars!(doc, 0) |> Enum.map_join(& &1.text)

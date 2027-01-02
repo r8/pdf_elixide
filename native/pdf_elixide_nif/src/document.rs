@@ -707,7 +707,7 @@ fn extract_chars_page(
     options: &CharsOptions,
 ) -> Result<Vec<pdf_oxide::layout::TextChar>> {
     let chars = if options.exclude_layers.is_empty() && options.exclude_inks.is_empty() {
-        doc.extract_chars(page_index)?
+        doc.extract_visible_chars(page_index)?
     } else {
         doc.extract_chars_filtered(
             page_index,

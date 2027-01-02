@@ -1,0 +1,47 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>
+endobj
+5 0 obj
+<< /Length 192 >>
+stream
+q 0 0 m 612 0 l 612 792 l h W n BT /F1 12 Tf 72 700 Td (Ghost) Tj ET Q
+q 0 0 90 792 re W n BT /F1 12 Tf 72 400 Td (Partial) Tj ET Q
+q 0 0 73 792 re W n BT /F1 12 Tf 72 300 Td (Sliver) Tj ET Q
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 7 0 R /Resources << /Font << /F1 3 0 R >> >> >>
+endobj
+7 0 obj
+<< /Length 1177 >>
+stream
+q 0 0 612 792 re 50 650 200 100 re W* n BT /F1 12 Tf 72 700 Td (Hole) Tj ET Q
+q 300 0 1 792 re 302 0 1 792 re 304 0 1 792 re 306 0 1 792 re 308 0 1 792 re 310 0 1 792 re 312 0 1 792 re 314 0 1 792 re 316 0 1 792 re 318 0 1 792 re 320 0 1 792 re 322 0 1 792 re 324 0 1 792 re 326 0 1 792 re 328 0 1 792 re 330 0 1 792 re 332 0 1 792 re 334 0 1 792 re 336 0 1 792 re 338 0 1 792 re 340 0 1 792 re 342 0 1 792 re 344 0 1 792 re 346 0 1 792 re 348 0 1 792 re 350 0 1 792 re 352 0 1 792 re 354 0 1 792 re 356 0 1 792 re 358 0 1 792 re 360 0 1 792 re 362 0 1 792 re 364 0 1 792 re 366 0 1 792 re 368 0 1 792 re 370 0 1 792 re 372 0 1 792 re 374 0 1 792 re 376 0 1 792 re 378 0 1 792 re 380 0 1 792 re 382 0 1 792 re 384 0 1 792 re 386 0 1 792 re 388 0 1 792 re 390 0 1 792 re 392 0 1 792 re 394 0 1 792 re 396 0 1 792 re 398 0 1 792 re 400 0 1 792 re 402 0 1 792 re 404 0 1 792 re 406 0 1 792 re 408 0 1 792 re 410 0 1 792 re 412 0 1 792 re 414 0 1 792 re 416 0 1 792 re 418 0 1 792 re 420 0 1 792 re 422 0 1 792 re 424 0 1 792 re 426 0 1 792 re 428 0 1 792 re 0 0 10 792 re W n BT /F1 12 Tf 72 400 Td (Between) Tj ET Q
+q 0 0 612 100 re W n BT /F1 12 Tf 72 300 Td (Out Side) Tj ET Q
+endstream
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000121 00000 n 
+0000000191 00000 n 
+0000000317 00000 n 
+0000000559 00000 n 
+0000000685 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R >>
+startxref
+1913
+%%EOF

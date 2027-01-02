@@ -16,6 +16,8 @@ defmodule PdfElixide.ExtractionOptionsTest do
   @extraction_pdf Path.join(@fixtures, "extraction.pdf")
   @markdown_pdf Path.join(@fixtures, "markdown.pdf")
   @structured_pdf Path.join(@fixtures, "structured.pdf")
+  @clipped_text_pdf Path.join(@fixtures, "clipped_text.pdf")
+  @clip_limits_pdf Path.join(@fixtures, "clip_limits.pdf")
 
   # Page indices within @extraction_pdf.
   @columns 0
@@ -395,6 +397,57 @@ defmodule PdfElixide.ExtractionOptionsTest do
     test ":column_mode :single matches :auto there", %{doc: doc} do
       assert Document.structured!(doc, @sparse, column_mode: :single) ==
                Document.structured!(doc, @sparse)
+    end
+  end
+
+  describe "text hidden by a clipping path" do
+    setup do
+      {:ok, doc: Document.open!(@clipped_text_pdf)}
+    end
+
+    test "chars omit clipped glyphs with and without filters", %{doc: doc} do
+      text = fn chars -> Enum.map_join(chars, & &1.text) end
+
+      assert text.(Document.chars!(doc)) == "HeaderAlphaHeaderBravo"
+      assert text.(Document.chars!(doc, 0)) == "HeaderAlpha"
+      assert text.(Document.chars!(doc, 0, exclude_layers: ["none"])) == "HeaderAlpha"
+      assert text.(Page.chars!(Document.page!(doc, 1))) == "HeaderBravo"
+    end
+
+    test "text, words, lines, spans and search omit clipped text", %{doc: doc} do
+      for extract <- [&Document.words!/2, &Document.text_lines!/2, &Document.spans!/2] do
+        assert Enum.map(extract.(doc, 0), & &1.text) == ["Header", "Alpha"]
+      end
+
+      refute Document.text!(doc) =~ "Ghost"
+      assert Document.search!(doc, "Ghost") == []
+    end
+
+    test "running regions omit clipped headers", %{doc: doc} do
+      assert %{0 => [%{text: "Header"}], 1 => [%{text: "Header"}]} =
+               Document.running_regions!(doc)
+    end
+
+    # Only the S of "Sliver" clears the visibility threshold.
+    test "triangles use their bounding box and chars check individual glyphs" do
+      doc = Document.open!(@clip_limits_pdf)
+
+      assert Enum.map_join(Document.chars!(doc, 0), & &1.text) == "GhostParS"
+      assert Enum.map(Document.words!(doc, 0), & &1.text) == ["Ghost", "Partial"]
+      assert Enum.map(Document.spans!(doc, 0), & &1.text) == ["Ghost", "Partial"]
+      assert Document.text!(doc, 0) =~ "Ghost"
+      assert Document.text!(doc, 0) =~ "Partial"
+      refute Document.text!(doc, 0) =~ "S"
+      assert Document.search!(doc, "Sliver") == []
+    end
+
+    test "even-odd holes and 66 rectangles use bounding boxes, and chars keep spaces" do
+      doc = Document.open!(@clip_limits_pdf)
+
+      assert Enum.map_join(Document.chars!(doc, 1), & &1.text) == "HoleBetween "
+      assert Enum.map(Document.words!(doc, 1), & &1.text) == ["Hole", "Between"]
+      assert Enum.map(Document.spans!(doc, 1), & &1.text) == ["Hole", "Between"]
+      refute Document.text!(doc, 1) =~ "Side"
     end
   end
 

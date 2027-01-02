@@ -48,10 +48,8 @@ Reach for it when:
     skipped rather than to fail the call (`:on_page_error`);
   * you want ligatures expanded (`:expand_ligatures`).
 
-Text lying entirely outside the page's crop box is not returned — see [What the
-crop box hides from
-extraction](page-geometry.md#what-the-crop-box-hides-from-extraction), which
-also names the one extractor that reports it anyway.
+Extraction omits text entirely outside the [crop box](page-geometry.md#what-the-crop-box-hides-from-extraction).
+[Clipping paths](page-geometry.md#clipping-paths) can also hide text.
 
 ## `to_plain_text/2` — the page as prose
 

@@ -61,6 +61,18 @@ usable crop box is read to its whole media box.
 To reach cropped-away text, widen the crop box to the media box with
 `PdfElixide.Editor.set_crop_box/3` and extract from the saved result.
 
+### Clipping paths
+
+Extraction omits text with less than about 10% of its box visible inside a
+clipping path. `PdfElixide.Document.chars/2` checks each character and keeps
+whitespace even when hidden. The other extractors check whole runs, so a
+partly visible word can appear in full.
+
+Extraction uses the bounding box for any path other than a union of up to
+64 upright rectangles. Overlapping rectangles under the even-odd rule also
+use the bounding box. Text outside a triangle or inside a hole can therefore
+appear in the output.
+
 ### Which ancestor an inherited box comes from
 
 `/MediaBox`, `/CropBox` and `/Rotate` are inheritable: a page declaring none of

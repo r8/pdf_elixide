@@ -77,7 +77,7 @@ fn in_zone(area: PageArea, bbox: &Rect, height: f32) -> bool {
 // Keep every span when the media box cannot be read: tagged results need no
 // box, while heuristic detection retries the lookup and returns its error.
 fn candidates(doc: &PdfDocument, page: usize, areas: &[PageArea]) -> Result<PageSpans> {
-    let spans = doc.extract_spans(page)?;
+    let spans = doc.extract_visible_spans(page)?;
     let height = doc
         .get_page_media_box(page)
         .ok()
